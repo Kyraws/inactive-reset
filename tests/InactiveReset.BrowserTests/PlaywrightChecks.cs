@@ -65,6 +65,65 @@ internal static class PlaywrightChecks
             return "Keyboard dropdown and focus, themed picker, search recovery and checkpoint preview";
         });
 
+        await Check("barcelona-layouts", async host =>
+        {
+            const string track = "Circuit de Barcelona";
+            const string catalogUrl = "**/api/session/catalog", mapsUrl = "**/api/track-maps";
+            const string stateUrl = "**/api/state", geometryUrl = "**/api/track-map?id=barcelona-current";
+            CaptureService.Save(new Checkpoint
+            {
+                Name = "Barcelona checkpoint", TrackName = track, VehicleName = "Test car",
+                Pose = new(new(1, 2, 3), new(1, 0, 0), new(0, 1, 0), new(0, 0, 1)),
+            }, Path.Combine(host.DataDirectory, "checkpoints"));
+            static object Barcelona(string id, string version) => new
+            {
+                id, sceneDesc = "BARCELONAELMS", name = "4 Hours of Barcelona", shortName = $"Circuit de Barcelona {version}"
+            };
+            await page.RouteAsync(catalogUrl, async route =>
+            {
+                var response = await route.FetchAsync();
+                var payload = JsonNode.Parse(await response.TextAsync())!;
+                payload["tracks"] = JsonSerializer.SerializeToNode(new[]
+                {
+                    Barcelona("barcelona-current", "1.07"),
+                    new { id = "barcelona-national", sceneDesc = "BARCELONANATIONAL", name = "Barcelona National", shortName = "Barcelona National" },
+                    new { id = "monza", sceneDesc = "MONZA", name = "Monza", shortName = "Monza" }
+                });
+                await route.FulfillAsync(new() { Response = response, Json = payload });
+            });
+            await page.RouteAsync(mapsUrl, route => route.FulfillAsync(new() { Json = new { tracks = new[] { Barcelona("barcelona-old", "1.05") } } }));
+            await page.RouteAsync(stateUrl, async route =>
+            {
+                var response = await route.FetchAsync();
+                var payload = JsonNode.Parse(await response.TextAsync())!;
+                payload["session"] = JsonSerializer.SerializeToNode(new { track, vehicle = "Test car" });
+                await route.FulfillAsync(new() { Response = response, Json = payload });
+            });
+            await page.RouteAsync(geometryUrl, route => route.FulfillAsync(new()
+            {
+                ContentType = "application/json",
+                Body = """{"id":"barcelona-current","points":[{"type":0,"x":0,"z":0},{"type":0,"x":100,"z":0},{"type":0,"x":100,"z":100}]}"""
+            }));
+            try
+            {
+                await page.ReloadAsync();
+                await page.Locator(".workspace-nav [data-page=practice]").ClickAsync();
+                await Expect(page.Locator("#practiceMap .map-road")).ToHaveAttributeAsync("points", new System.Text.RegularExpressions.Regex(@"\d+,\d+ \d+,\d+ \d+,\d+"));
+                await page.Locator(".workspace-nav [data-page=library]").ClickAsync();
+                await page.Locator("#libraryCircuits button").Filter(new() { HasText = "Barcelona" }).ClickAsync();
+                var picker = page.Locator("#mapLayout");
+                await Expect(picker).ToHaveValueAsync("barcelona-current");
+                await Expect(picker.Locator("option[value=barcelona-national]")).ToHaveCountAsync(1);
+                await Expect(picker.Locator("option:not([value=''])")).ToHaveCountAsync(2);
+                await Expect(page.Locator("#checkpointCards")).ToContainTextAsync("Barcelona checkpoint");
+                return "Practice renders the installed Barcelona map and the Library offers only Barcelona layouts";
+            }
+            finally
+            {
+                foreach (var url in new[] { catalogUrl, mapsUrl, stateUrl, geometryUrl }) await page.UnrouteAsync(url);
+            }
+        });
+
         await Check("library-scroll", async host =>
         {
             var directory = Path.Combine(host.DataDirectory, "checkpoints");

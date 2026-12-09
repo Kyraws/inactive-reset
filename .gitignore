@@ -9,6 +9,7 @@ obj/
 
 # Release output. Ship as a tagged release, not in history.
 dist/
+/debug.log
 
 # Native tool artifacts. tools/dump-sdk-offsets.cpp is source and is tracked.
 *.exe

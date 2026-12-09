@@ -691,7 +691,7 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
         {
             _sessionMenu.RequirePracticeAsync(cancellation, retryOnTimeout: true).GetAwaiter().GetResult();
             using var session = GameSession.Attach(offsetDirectory, forWriting: true);
-            using var tyres = new TyreResetPreparation(session, offsetDirectory, options);
+            using var tyres = new TyreResetPreparation(session, offsetDirectory, options, _sessionMenu, cancellation);
             var reader = new LiveStateReader(session);
             var slot = reader.ResolveSlotIndex();
             cancellation.ThrowIfCancellationRequested();

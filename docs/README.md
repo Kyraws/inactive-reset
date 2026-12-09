@@ -5,6 +5,7 @@
 | Guide | Purpose |
 | --- | --- |
 | [Project README](../README.md) | Features and getting started |
+| [Changelog](CHANGELOG.md) | Release changes and validation scope |
 | [Local sessions](SESSIONS.md) | Builder, launch, menu API and startup prompt |
 | [Practice workspace](LAB.md) | Presets, official events, controls and practice tools |
 | [Circuit maps and library](CIRCUIT_MAPS.md) | Geometry, preview, selection, file management and offline maps |

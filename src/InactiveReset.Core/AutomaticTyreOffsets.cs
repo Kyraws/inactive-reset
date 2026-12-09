@@ -6,7 +6,7 @@ namespace InactiveReset.Core;
 /// <summary>Derive tyre inventory/physics fields from engine consumers, never from a previous build's addresses.</summary>
 internal static class AutomaticTyreOffsets
 {
-    internal const int ResolverVersion = 2;
+    internal const int ResolverVersion = 3;
     private static readonly object Gate = new();
 
     internal static JsonObject Load(GameSession session, string directory)

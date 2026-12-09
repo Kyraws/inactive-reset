@@ -142,7 +142,8 @@ function brandName(car){return car.manufacturer||parts(car)[2].match(/^(Aston Ma
 const vehicleClasses = new Map([
  ['GT3', ['GT3', 'gt3']], ['LMGT3', ['GT3', 'gt3']], ['GTE', ['GTE', 'gte']],
  ['LMP2', ['LMP2 (WEC)', 'lmp2']], ['LMP3', ['LMP3', 'lmp3']],
- ['HYPER', ['Hypercar', 'hypercar']], ['HYPERCAR', ['Hypercar', 'hypercar']], ['LMP2_ELMS', ['LMP2 (ELMS)', 'lmp2-elms']]
+ ['HYPER', ['Hypercar', 'hypercar']], ['HYPERCAR', ['Hypercar', 'hypercar']], ['LMP2_ELMS', ['LMP2 (ELMS)', 'lmp2-elms']],
+ ['INNOVATIVE', ['Innovative', 'innovative']]
 ]);
 function vehicleClassBadge(value) {
  const [label, color] = vehicleClasses.get(value.toUpperCase()) || [value, ''];

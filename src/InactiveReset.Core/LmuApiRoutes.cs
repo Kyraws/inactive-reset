@@ -19,6 +19,7 @@ internal sealed class LmuApiRoutes
         new("/navigation/action/NAV_TO_MAIN_MENU", "navToMainMenu", "postJson", "null"),
         new("/navigation/action/NAV_BACK_TO_EVENT", "navBackToEvent", "postJson", "null"),
         new("/rest/garage/UIScreen/SessionSetup", "getSessionSetup", "getJson", ""),
+        new("/rest/garage/UIScreen/TireManagement", "getTyreManagementScreen", "getJson", "", Optional: true),
         new("/rest/sessions", "getSessionSettings", "getJson", ""),
         new("/rest/sessions/amount", "getSessionAmounts", "getJson", ""),
         new("/rest/sessions/weather", "getWeatherSettings", "getJson", ""),
@@ -66,51 +67,115 @@ internal sealed class LmuApiRoutes
         try
         {
             using var zip = ZipFile.OpenRead(Path.Combine(root, "Bin", "UI.zip"));
+            // LMU 1.5 packages the driver-label overlay alongside the main menu.
             var entries = zip.Entries.Where(e => Regex.IsMatch(e.FullName.Replace('\\', '/'),
-                @"^start/assets/app-[^/]+\.js$", RegexOptions.CultureInvariant)).ToArray();
-            if (entries.Length != 1 || entries[0].Length is <= 0 or > 16 * 1024 * 1024)
-                throw Refuse("the main menu bundle is missing, ambiguous or too large");
-            using var input = entries[0].Open();
-            using var output = new MemoryStream();
-            var buffer = new byte[8192]; int count;
-            while ((count = input.Read(buffer)) != 0)
+                @"^start/assets/app-(?!driverlabels-)[^/]+\.js$", RegexOptions.CultureInvariant)).ToArray();
+            if (entries.Length != 1) throw Refuse("the main menu bundle is missing or ambiguous");
+            var source = ReadBundle(entries[0]);
+            var shared = SharedImport(source);
+            string? sharedSource = null;
+            if (shared is not null)
             {
-                if (output.Length + count > 16 * 1024 * 1024) throw Refuse("menu bundle exceeds its size limit");
-                output.Write(buffer, 0, count);
+                var name = "start/assets/" + shared.Groups["file"].Value;
+                var modules = zip.Entries.Where(e => e.FullName.Replace('\\', '/') == name).ToArray();
+                if (modules.Length != 1) throw Refuse("the imported menu module is missing or ambiguous");
+                sharedSource = ReadBundle(modules[0]);
             }
             var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "UserData", "player", "Settings.JSON"))) as JsonObject
                 ?? throw Refuse("WebUI settings must be an object");
             var ports = settings.SelectMany(p => p.Value is JsonObject section ? section : new JsonObject())
                 .Where(p => p.Key == "WebUI port").Select(p => p.Value!.GetValue<int>()).ToArray();
             if (ports.Length != 1 || ports[0] is < 1025 or > 65535) throw Refuse("the WebUI port is missing or invalid");
-            return Parse(new UTF8Encoding(false, true).GetString(output.ToArray()), ports[0]);
+            return Parse(source, ports[0], sharedSource);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or System.Text.Json.JsonException or InvalidOperationException or DecoderFallbackException)
         { throw Refuse(ex.Message); }
     }
 
-    internal static LmuApiRoutes Parse(string source, int port = 6397)
+    private const int BundleLimit = 16 * 1024 * 1024;
+
+    private static string ReadBundle(ZipArchiveEntry entry)
+    {
+        if (entry.Length is <= 0 or > BundleLimit) throw Refuse("menu bundle is empty or too large");
+        using var input = entry.Open();
+        using var output = new MemoryStream();
+        var buffer = new byte[8192];
+        int count;
+        while ((count = input.Read(buffer)) != 0)
+        {
+            if (output.Length + count > BundleLimit) throw Refuse("menu bundle exceeds its size limit");
+            output.Write(buffer, 0, count);
+        }
+        return new UTF8Encoding(false, true).GetString(output.ToArray());
+    }
+
+    private static Match? SharedImport(string source)
+    {
+        var imports = Regex.Matches(source,
+            "(?m)^import\\s*\\{(?<bindings>[^{};]*)\\}\\s*from\\s*\"\\./(?<file>main-[A-Za-z0-9_-]+\\.js)\";");
+        if (imports.Count > 1) throw Refuse("ambiguous shared menu import");
+        return imports.Count == 1 ? imports[0] : null;
+    }
+
+    private static void CheckSharedBindings(string source, string sharedSource)
+    {
+        var import = SharedImport(source) ?? throw Refuse("missing shared menu import");
+        var exports = Regex.Matches(sharedSource, @"(?m)^export\s*\{(?<bindings>[^{};]*)\}\s*;");
+        if (exports.Count != 1) throw Refuse("missing or ambiguous shared menu exports");
+        static string Alias(string bindings, string local, bool fromImport)
+        {
+            var identifier = @"([\w$]+)";
+            var name = Regex.Escape(local);
+            var binding = fromImport ? $@"{identifier}\s+as\s+{name}" : $@"{name}\s+as\s+{identifier}";
+            var matches = Regex.Matches(bindings, $@"(?:^|,)\s*{binding}\s*(?=,|$)");
+            if (matches.Count != 1) throw Refuse($"missing or ambiguous {local} binding");
+            return matches[0].Groups[1].Value;
+        }
+        foreach (var (local, exported) in new[] { ("restServiceUrl", "restServiceUrl"), ("getSettings", "getSettings"), ("updateSetting$2", "updateSetting") })
+        {
+            if (Alias(import.Groups["bindings"].Value, local, true) != Alias(exports[0].Groups["bindings"].Value, exported, false))
+                throw Refuse($"changed {local} import binding");
+        }
+    }
+
+    internal static LmuApiRoutes Parse(string source, int port = 6397, string? sharedSource = null)
     {
         if (port is < 1025 or > 65535) throw Refuse("invalid WebUI port");
-        if (source.Length > 16 * 1024 * 1024) throw Refuse("menu source exceeds its size limit");
-        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+        if (source.Length > BundleLimit || sharedSource?.Length > BundleLimit) throw Refuse("menu source exceeds its size limit");
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            sharedSource is null ? source : $"{source.Length}:{source}{sharedSource}")));
         lock (Gate)
         {
             if (_last is { } previous && previous.SourceSha256 == digest && previous.Port == port) return previous;
             var tokens = Tokens(source);
             var constants = Declarations(tokens);
+            List<string>? sharedTokens = null;
+            Dictionary<string, List<List<string>>>? sharedConstants = null;
+            if (sharedSource is not null)
+            {
+                CheckSharedBindings(source, sharedSource);
+                sharedTokens = Tokens(sharedSource);
+                sharedConstants = Declarations(sharedTokens);
+                if (!sharedConstants.TryGetValue("restServiceUrl", out var prefix) || !constants.TryAdd("restServiceUrl", prefix))
+                    throw Refuse("missing or conflicting shared REST prefix");
+            }
             var routes = new Dictionary<string, string>();
             foreach (var spec in Specs)
             {
+                var inShared = sharedTokens is not null && spec.Helper is "getSettings" or "updateSetting$2";
+                var functionTokens = inShared ? sharedTokens! : tokens;
+                var globals = inShared ? sharedConstants! : constants;
+                var helper = inShared && spec.Helper == "updateSetting$2" ? "updateSetting" : spec.Helper;
+                var payload = helper == "updateSetting" ? "{optionEntry:key,value:newValue}" : spec.Payload;
                 var functions = new List<List<string>>();
-                for (var i = 0; i + 2 < tokens.Count; i++)
+                for (var i = 0; i + 2 < functionTokens.Count; i++)
                 {
-                    if (tokens[i] != "function" || tokens[i + 1] != spec.Helper || tokens[i + 2] != "(") continue;
+                    if (functionTokens[i] != "function" || functionTokens[i + 1] != helper || functionTokens[i + 2] != "(") continue;
                     var start = i + 3;
-                    while (start < tokens.Count && tokens[start] != "{") start++;
-                    var end = End(tokens, start, "{", "}");
-                    functions.Add(tokens.GetRange(start + 1, end - start - 1));
+                    while (start < functionTokens.Count && functionTokens[start] != "{") start++;
+                    var end = End(functionTokens, start, "{", "}");
+                    functions.Add(functionTokens.GetRange(start + 1, end - start - 1));
                 }
                 if (functions.Count == 0 && spec.Optional) continue;
                 if (functions.Count != 1) throw Refuse($"missing or ambiguous {spec.Helper} helper");
@@ -125,10 +190,10 @@ internal sealed class LmuApiRoutes
                     var end = End(body, i + 1, "(", ")");
                     var args = Arguments(body.GetRange(i + 2, end - i - 2));
                     if (args.Count == 0) throw Refuse($"unsupported {spec.Helper} call");
-                    var route = Evaluate(args[0], constants, locals, dynamic, new HashSet<string>());
+                    var route = Evaluate(args[0], globals, locals, dynamic, new HashSet<string>());
                     calls.Add((route.TrimEnd('/'), args.Count > 1 ? string.Concat(args[1]) : ""));
                 }
-                if (calls.Count != 1 || calls[0].Payload != spec.Payload) throw Refuse($"changed {spec.Helper} request contract");
+                if (calls.Count != 1 || calls[0].Payload != payload) throw Refuse($"changed {spec.Helper} request contract");
                 var path = calls[0].Route;
                 if (!Regex.IsMatch(path, @"^/(?:[A-Za-z0-9_-]+|\{\w+\})(?:/(?:[A-Za-z0-9_-]+|\{\w+\}))*$"))
                     throw Refuse($"unsupported {spec.Helper} route");

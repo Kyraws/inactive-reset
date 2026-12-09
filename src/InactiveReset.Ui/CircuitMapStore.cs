@@ -18,7 +18,12 @@ public sealed class CircuitMapStore(string dataDirectory, Func<string, Task<Json
             try
             {
                 var map = JsonNode.Parse(File.ReadAllText(path));
-                if (map?["track"] is JsonObject track) result.Add(track.DeepClone());
+                if (map?["track"] is JsonObject track)
+                {
+                    var entry = (JsonObject)track.DeepClone();
+                    entry["fetchedAt"] = map["fetchedAt"]?.DeepClone();
+                    result.Add(entry);
+                }
             }
             catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException) { }
         }

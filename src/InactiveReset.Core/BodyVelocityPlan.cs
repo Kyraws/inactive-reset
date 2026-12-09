@@ -46,27 +46,19 @@ public sealed class BodyVelocityPlan
         var end = session.Memory.ReadUInt64(physics + layout.PhysicsBodiesEnd);
         var chassisBegin = session.Memory.ReadUInt64(physics + layout.PhysicsChassisBegin);
         var chassisEnd = session.Memory.ReadUInt64(physics + layout.PhysicsChassisEnd);
-        var count = VectorCount(begin, end);
-        var chassisCount = VectorCount(chassisBegin, chassisEnd);
-        if (count != 12 || chassisCount != 2)
-            throw new GateException("This experiment requires the researched 12-body, two-chassis layout.");
+        var bodies = MotionLayout.ReadLinkedBodies(session.Memory.ReadBytes, begin, end);
+        if (chassisBegin == 0 || chassisBegin % 8 != 0 || chassisEnd < chassisBegin || chassisEnd - chassisBegin != 16)
+            throw new GateException("Rolling start requires the verified two-chassis layout.");
         var chassis = session.Memory.ReadUInt64(chassisBegin);
-        var bodies = Enumerable.Range(0, count).Select(i => session.Memory.ReadUInt64(begin + (ulong)i * 8)).ToArray();
-        if (bodies.Any(p => p == 0 || p % 8 != 0) || bodies.Distinct().Count() != count || !bodies.Contains(chassis))
-            throw new GateException("Body vector has null, unaligned, duplicate or missing chassis entries.");
+        var secondaryChassis = session.Memory.ReadUInt64(chassisBegin + 8);
+        if (chassis == secondaryChassis || !bodies.Contains(chassis) || !bodies.Contains(secondaryChassis))
+            throw new GateException("Chassis bodies are not distinct linked members.");
         var targetFloats = RollingMotion.BuildPayload(velocity, pose);
         var target = Enumerable.Range(0, 3).Select(i => (double)BitConverter.ToSingle(targetFloats, i * 4)).ToArray();
         var currentChassis = ReadVector(session, chassis + layout.BodyVelocity);
         var delta = target.Zip(currentChassis, (wanted, current) => wanted - current).ToArray();
         var payloads = bodies.Select(p => ShiftVelocity(ReadVector(session, p + layout.BodyVelocity), delta)).ToArray();
         return new(session, slot, vehicle, physics, begin, end, chassisBegin, chassisEnd, bodies, payloads);
-    }
-
-    private static int VectorCount(ulong begin, ulong end)
-    {
-        if (begin == 0 || begin % 8 != 0 || end <= begin || (end - begin) % 8 != 0 || (end - begin) / 8 > 64)
-            throw new GateException("Invalid linked-body vector.");
-        return (int)((end - begin) / 8);
     }
 
     private static double[] ReadVector(GameSession session, ulong address)

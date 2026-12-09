@@ -1,9 +1,37 @@
 using InactiveReset.Core;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 namespace InactiveReset.Tests;
 public sealed class TyreResetTests
 {
+    [Theory]
+    [InlineData(0, "Soft", 3, 70, "tyre change pending")]
+    [InlineData(1, "Soft", 3, 70, "tyre change pending")]
+    [InlineData(2, "Soft", 3, 70, null)]
+    [InlineData(2, "Medium", 0, 70, null)]
+    [InlineData(2, "Wet", 0, 70, "100% condition on Drive")]
+    [InlineData(2, "Wet", 0, 100, null)]
+    public void Garage_checks_pending_selection_and_reserved_wet_condition(int type, string compound, int index,
+        double condition, string? refusal)
+    {
+        var garage = JsonNode.Parse("""
+            {
+                "tireInvGarageOptions": {"selectedTires": [
+                    {"type":2,"compoundIndex":0}, {"type":2,"compoundIndex":0},
+                    {"type":2,"compoundIndex":0}, {"type":2,"compoundIndex":0}]},
+                "optimalCompoundConditions": {"compounds":[{"type":"Medium"}]}
+            }
+            """)!.AsObject();
+        garage["tireInvGarageOptions"]!["selectedTires"]![0]!["type"] = type;
+        garage["optimalCompoundConditions"]!["compounds"]![0]!["type"] = compound;
+        TyreWheelOptions[] options = [new(condition, 60), new(), new(), new()];
+
+        void Check() => TyreResetPreparation.RequireFittedGarageTyres(garage, options, [index, 0, 0, 0]);
+        if (refusal is null) Check();
+        else Assert.Contains(refusal, Assert.Throws<GateException>(Check).Message);
+    }
+
     [Fact]
     public void Individual_api_values_keep_wheel_order_and_optional_heat()
     {

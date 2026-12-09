@@ -174,6 +174,23 @@ public sealed class MotionLayout
             throw new GateException("Checkpoint reset code changed after discovery. Reconnect to resolve this game update.");
     }
 
+    internal static ulong[] ReadLinkedBodies(Func<ulong, int, byte[]> read, ulong begin, ulong end)
+    {
+        if (begin < 0x10000 || begin % 8 != 0 || end < begin || (end - begin) % 8 != 0)
+            throw new GateException("Invalid linked-body vector.");
+        var count = (end - begin) / 8;
+        if (count is not (12 or 13))
+            throw new GateException($"Unsupported linked-body count {count}. Reset supports the verified 12- and 13-body layouts.");
+
+        var size = (int)count * 8;
+        var bytes = read(begin, size);
+        if (bytes.Length != size) throw new GateException("Incomplete linked-body vector.");
+        var bodies = Enumerable.Range(0, (int)count).Select(i => BitConverter.ToUInt64(bytes, i * 8)).ToArray();
+        if (bodies.Any(body => body < 0x10000 || body % 8 != 0) || bodies.Distinct().Count() != bodies.Length)
+            throw new GateException("Invalid linked-body membership.");
+        return bodies;
+    }
+
     internal sealed record EngineSetter(ulong Vtable,ulong Function,ulong OmegaOffset,byte[] Code);
     internal EngineSetter ReadEngineSetter(GameSession game,ulong engine)
     {

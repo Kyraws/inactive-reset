@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace InactiveReset.Core;
 
@@ -75,12 +76,17 @@ public sealed class TyreResetPreparation : IDisposable
     private readonly (ulong Vector, ulong Begin, ulong IndexAddress, int Index, ulong Record, int Compound)[] _tyres;
     private readonly TyreInventoryTransaction _transaction;
     private readonly SharedMemoryOffsets _telemetryOffsets;
+    private readonly LmuSessionClient _menu;
+    private readonly CancellationToken _cancellation;
     private bool _driveObserved;
 
-    public TyreResetPreparation(GameSession session, string offsetDirectory, TyreResetOptions options)
+    public TyreResetPreparation(GameSession session, string offsetDirectory, TyreResetOptions options,
+        LmuSessionClient menu, CancellationToken cancellation = default)
     {
         _wheelOptions = options.ResolveWheels();
         _session = session;
+        _menu = menu;
+        _cancellation = cancellation;
         if (!session.Memory.CanWrite) throw new GateException("tyre reset requires a write-capable attachment");
         using var document = JsonDocument.Parse(AutomaticTyreOffsets.Load(session, offsetDirectory).ToJsonString());
         var root = document.RootElement;
@@ -139,7 +145,34 @@ public sealed class TyreResetPreparation : IDisposable
     {
         if (new LiveStateReader(_session).ReadControlOwner(_slot) != 1)
             throw new GateException("Drive was pressed before the tyres were prepared");
+        var garage = _menu.GarageTyresAsync(_cancellation).GetAwaiter().GetResult();
+        RequireFittedGarageTyres(garage, _wheelOptions, _tyres.Select(t => t.Index).ToArray());
         _transaction.Stage();
+    }
+
+    internal static void RequireFittedGarageTyres(JsonObject garage, IReadOnlyList<TyreWheelOptions> options,
+        IReadOnlyList<int> inventoryIndices)
+    {
+        if (garage["tireInvGarageOptions"] is not JsonObject inventory ||
+            inventory["selectedTires"] is not JsonArray { Count: 4 } selected ||
+            garage["optimalCompoundConditions"] is not JsonObject conditions ||
+            conditions["compounds"] is not JsonArray compounds)
+            throw new GateException("LMU did not report the garage tyre selection.");
+        for (var i = 0; i < selected.Count; i++)
+        {
+            if (selected[i] is not JsonObject tyre ||
+                tyre["type"] is not JsonValue kind || !kind.TryGetValue<int>(out var type) ||
+                tyre["compoundIndex"] is not JsonValue selection || !selection.TryGetValue<int>(out var index) ||
+                index < 0 || index >= compounds.Count || compounds[index] is not JsonObject compound ||
+                compound["type"] is not JsonValue name || !name.TryGetValue<string>(out var label))
+                throw new GateException("LMU reported an invalid garage tyre selection.");
+            // The garage lists the fitted set as type 2. A pending new or used set is fitted on Drive.
+            if (type != 2)
+                throw new GateException("LMU has a tyre change pending. Press Drive to fit the selected tyres, then return to the garage and retry.");
+            // LMU reinitializes the reserved inventory slot on Drive for the fitted Wet set.
+            if (inventoryIndices[i] == 0 && label == "Wet" && options[i].ConditionPercent != 100)
+                throw new GateException("LMU resets this fitted Wet set to 100% condition on Drive. Set its condition to 100% to apply temperature.");
+        }
     }
 
     public void ObserveDrive()
@@ -172,7 +205,9 @@ public sealed class TyreResetPreparation : IDisposable
             var labels = new[] { "FL", "FR", "RL", "RR" };
             for (var i = 0; i < 4; i++)
                 if (!RequestedTyreMatches(wheels[i], _wheelOptions[i]))
-                    throw new GateException($"{labels[i]} condition, damage flags or initial temperature did not match the requested reset");
+                    throw new GateException($"{labels[i]} tyre did not match the request. " +
+                        $"Condition {wheels[i].WearRaw * 100:F1}% (requested {_wheelOptions[i].ConditionPercent:G}%), " +
+                        $"carcass {wheels[i].CarcassCelsius:F1} °C, flat {wheels[i].Flat}, detached {wheels[i].Detached}.");
             return new(true, "fitted tyres verified: " + string.Join("; ", _wheelOptions.Select((w, i) =>
                 $"{labels[i]} {w.ConditionPercent:G}% / " + (w.TemperatureCelsius is { } t ? $"{t:G} °C initial" : "game temperature"))));
         }

@@ -269,7 +269,7 @@ public sealed class PlacementService(GameSession session)
         bool clearPitFlag = true, int? setSector = LapValidityController.LastSector,
         TyreResetOptions? tyreOptions = null, bool restoreSpeed = false)
     {
-        using var tyres = tyreOptions is null ? null : new TyreResetPreparation(_session, offsetDirectory, tyreOptions);
+        using var tyres = tyreOptions is null ? null : new TyreResetPreparation(_session, offsetDirectory, tyreOptions, menu, cancellation);
         var slot = plan.Live.Container.SlotIndex;
         var reader = new LiveStateReader(_session);
         bool SameContext() => !_session.Process.HasExited && reader.ResolveSlotIndex() == slot &&

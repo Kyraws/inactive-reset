@@ -36,6 +36,9 @@ public sealed class LmuSessionClient
     public async Task<JsonObject> GameStateAsync(CancellationToken cancellation = default) =>
         Object(await RequestAsync(HttpMethod.Get, "/rest/sessions/GetGameState", cancellation: cancellation));
 
+    internal async Task<JsonObject> GarageTyresAsync(CancellationToken cancellation) =>
+        Object(await RequestAsync(HttpMethod.Get, "/rest/garage/UIScreen/TireManagement", cancellation: cancellation));
+
     public async Task<JsonObject> TrackMapAsync(string id, CancellationToken cancellation = default)
     {
         if (id.Length is < 1 or > 128 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')))

@@ -211,10 +211,39 @@ function updateWorkspace(){
   if(['setup','official','presets'].includes(labPage)&&currentTrack()?.id)renderCircuitMap($('summaryMap'),currentTrack().id,[],null);
 }
 
-function allMapTracks(){return [...new Map([...savedMapTracks,...(catalog?.tracks||[])].map(t=>[t.id,t])).values()].filter(t=>t.id&&t.type!=='Showroom');}
-function mappedLayout(track){
-  const chosen=labPreferences.mapLayouts?.[track];if(chosen)return chosen;
+function mapTrackKey(track){
+  const event=track.displayProperties?.name||track.eventName||track.name;
+  return track.sceneDesc&&event?JSON.stringify([normalizeTrack(track.sceneDesc),normalizeTrack(event)]):track.id;
+}
+function allMapTracks(){
+  const eligible=t=>t.id&&t.type!=='Showroom';
+  const installed=(catalog?.tracks||[]).filter(eligible);
+  const installedIds=new Set(installed.map(t=>t.id)), installedLayouts=new Set(installed.map(mapTrackKey));
+  const cached=new Map();
+  for(const track of savedMapTracks.filter(eligible)){
+    const key=mapTrackKey(track);
+    if(!installedIds.has(track.id)&&!installedLayouts.has(key)&&
+       (!cached.has(key)||(track.fetchedAt||'')>(cached.get(key).fetchedAt||'')))cached.set(key,track);
+  }
+  return [...installed,...cached.values()];
+}
+const trackNames=t=>[t.eventName,t.sceneDesc,t.displayProperties?.name,t.trackName,t.shortName,t.name,t.displayProperties?.shortName];
+function circuitLayouts(track){
+  if(!track)return [];
   const all=allMapTracks(), key=normalizeTrack(track);
+  const venues=new Set(all.filter(t=>trackNames(t).some(n=>normalizeTrack(n)===key)).map(circuitName));
+  const venue=venues.size===1?[...venues][0]:shortVenue(track);
+  return venue?all.filter(t=>circuitName(t)===venue):[];
+}
+function mappedLayout(track, all=circuitLayouts(track)){
+  const chosen=labPreferences.mapLayouts?.[track];
+  if(chosen){
+    if(all.some(t=>t.id===chosen))return chosen;
+    const previous=savedMapTracks.find(t=>t.id===chosen);
+    const replacements=previous?all.filter(t=>mapTrackKey(t)===mapTrackKey(previous)):[];
+    if(replacements.length===1)return replacements[0].id;
+  }
+  const key=normalizeTrack(track);
   const exact=all.filter(t=>[t.eventName,t.sceneDesc,t.displayProperties?.name].some(n=>n&&normalizeTrack(n)===key));
   if(exact.length===1)return exact[0].id;
   const matches=all.filter(t=>[t.trackName,t.shortName,t.name,t.displayProperties?.shortName,t.sceneDesc].some(n=>n&&normalizeTrack(n)===key));
@@ -239,7 +268,7 @@ function renderCircuitMap(element,id,checkpoints,selected,previewOnly=false){
   element.innerHTML='<div class="map-empty">'+(mapFailures.has(id)?'Map unavailable. Launch LMU and refresh the map; checkpoint lists remain available.':'Loading LMU circuit geometry…')+'</div>';
   if(mapRequests.has(id)||Date.now()-(mapFailures.get(id)||0)<60000)return;
   const pending=request('/api/track-map?id='+encodeURIComponent(id)).then(map=>{
-    circuitMaps.set(id,map);mapFailures.delete(id);if(map.track)savedMapTracks=[...savedMapTracks.filter(t=>t.id!==id),map.track];
+    circuitMaps.set(id,map);mapFailures.delete(id);if(map.track)savedMapTracks=[...savedMapTracks.filter(t=>t.id!==id),{...map.track,fetchedAt:map.fetchedAt}];
   }).catch(()=>mapFailures.set(id,Date.now())).finally(()=>{mapRequests.delete(id);if(labPage==='library')renderLibrary();if(labPage==='practice')renderPracticeManagement();if(labPage==='setup')renderBuilderOutlines(id);if(labPage==='official')for(const outline of $('officialPanel').querySelectorAll('[data-outline]'))renderEventOutline(outline);updateWorkspace();});
   mapRequests.set(id,pending);
 }
@@ -290,8 +319,9 @@ renderLibrary=function(){
   renderCheckpointRows($('checkpointCards'), rows);
   const matching=preview&&normalizeTrack(preview.track)===normalizeTrack(labState?.session?.track);
   $('libraryPreview').innerHTML=preview?`<h2>${escapeHtml(preview.name)}</h2><p>${escapeHtml(practiceVehicleModel(preview))}</p><div class="checkpoint-stats"><span>${Number.isFinite(preview.speedKmh)?preview.speedKmh.toFixed(1)+' km/h':'Unknown speed'}</span><span>Gear ${preview.gear??'—'}</span><span>${Math.round(preview.lapDistance||0)} m</span></div>${matching?'':'<p class="small-note">Load this checkpoint’s track to select it as a teleport destination.</p>'}<div class="button-group"><button class="button primary" data-map-checkpoint="${escapeHtml(preview.id)}" ${!matching||labState?.busy?'disabled':''}>${active===preview.id?'Selected destination':'Select checkpoint'}</button><button class="button quiet" data-checkpoint-action="rename" data-id="${escapeHtml(preview.id)}">Rename</button><button class="button critical" data-checkpoint-action="delete" data-id="${escapeHtml(preview.id)}">Delete</button></div>`:'<p class="empty-note">Select a checkpoint to inspect it.</p>';
-  const mapped=mappedLayout(libraryTrack),available=allMapTracks();
-  $('mapLayout').innerHTML='<option value="">Choose exact layout…</option>'+available.sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(t=>option(t.id,circuitName(t)+' · '+layoutName(t),t.id===mapped)).join('');
+  const available=circuitLayouts(libraryTrack),mapped=mappedLayout(libraryTrack,available);
+  $('mapLayout').innerHTML=`<option value="">${available.length?'Choose exact layout…':'No layouts available'}</option>`+available.sort((a,b)=>layoutName(a).localeCompare(layoutName(b))).map(t=>option(t.id,layoutName(t),t.id===mapped)).join('');
+  $('mapLayout').disabled=!available.length;
   $('refreshCircuitMap').disabled=!mapped;
   renderCircuitMap($('libraryMap'),mapped,list,libraryPreviewId,true);
   $('checkpointUndo').hidden=!checkpointUndoToken;
@@ -650,7 +680,11 @@ applyPendingPlan=async function(){
 // The listener was installed before this file loaded; route it through the current function.
 $('applyPlanButton').removeEventListener('click',savePlanToLmu);$('applyPlanButton').addEventListener('click',()=>applyPendingPlan());
 document.querySelector('.dock-heading').insertAdjacentHTML('afterend','<div id="summaryMap" class="circuit-map summary-map"></div>');
-request('/api/track-maps').then(result=>{savedMapTracks=result.tracks||[];if(labPage==='library')renderLibrary();}).catch(()=>{});
+request('/api/track-maps').then(result=>{
+  savedMapTracks=[...new Map([...(result.tracks||[]),...savedMapTracks].map(t=>[t.id,t])).values()];
+  if(labPage==='library')renderLibrary();
+  if(labPage==='practice')renderPracticeManagement();
+}).catch(()=>{});
 const voicePreference = $('practiceVoice');
 voicePreference.checked = localStorage.getItem('practice-voice') === 'on';
 voicePreference.addEventListener('change', () => {

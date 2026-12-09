@@ -128,8 +128,7 @@ public sealed class DirectPosePlan
         var physics=game.Memory.ReadUInt64(vehicle+layout.VehiclePhysics);
         if(physics==0)throw new GateException("No direct-reset physics object.");
         var begin=game.Memory.ReadUInt64(physics+layout.PhysicsBodiesBegin);var end=game.Memory.ReadUInt64(physics+layout.PhysicsBodiesEnd);
-        if(begin==0||end<begin||end-begin!=96)throw new GateException("Direct reset requires the researched 12-body layout.");
-        var bodies=Enumerable.Range(0,12).Select(i=>game.Memory.ReadUInt64(begin+(ulong)i*8)).ToArray();
+        var bodies=MotionLayout.ReadLinkedBodies(game.Memory.ReadBytes,begin,end);
         var tyres=Enumerable.Range(0,4).Select(i=>{
             var pointer=game.Memory.ReadUInt64(physics+(ulong)i*layout.WheelStride+layout.WheelTyre);
             if(pointer==0)throw new GateException("Missing tyre contact object.");
@@ -140,7 +139,7 @@ public sealed class DirectPosePlan
             return new Tyre(pointer,count,records,cacheBegin);
         }).ToArray();
         var contacts=tyres.Select(t=>t.Pointer+layout.TyreContactBody).ToArray();
-        if(bodies.Concat(contacts).Any(p=>p==0||p%8!=0)||bodies.Concat(contacts).Append(physics+layout.PhysicsAggregateBody).Distinct().Count()!=17)
+        if(contacts.Any(p=>p==0||p%8!=0)||bodies.Concat(contacts).Append(physics+layout.PhysicsAggregateBody).Distinct().Count()!=bodies.Length+contacts.Length+1)
             throw new GateException("Invalid direct-reset body membership.");
         double[] Read(ulong p,int count){var bytes=game.Memory.ReadBytes(p,count*8);return Enumerable.Range(0,count).Select(i=>BitConverter.ToDouble(bytes,i*8)).ToArray();}
         BodyState Body(ulong p)=>new(Read(p+layout.BodyPosition,3),Read(p+layout.BodyMatrix,9),Read(p+layout.BodyVelocity,3),Read(p+layout.BodyMomentum,3),Read(p+layout.BodyInverseDiagonal,3));

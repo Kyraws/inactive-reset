@@ -88,8 +88,10 @@ public sealed class LmuApiRoutesTests
         Assert.Throws<GateException>(() => routes.Resolve(HttpMethod.Post, "//example.com/evil"));
     }
 
-    [Fact]
-    public void Package_replacement_and_settings_changes_invalidate_recovered_routes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Package_replacement_and_settings_changes_invalidate_recovered_routes(bool split)
     {
         var root = Path.Combine(Path.GetTempPath(), "ir-api-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "Bin"));
@@ -99,7 +101,21 @@ public sealed class LmuApiRoutesTests
             var path = Path.Combine(root, "Bin", "UI.zip");
             if (File.Exists(path)) File.Delete(path);
             using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
-            using (var writer = new StreamWriter(zip.CreateEntry("start\\assets\\app-updated.js").Open())) writer.Write(source);
+            {
+                if (split)
+                {
+                    var sharedLines = source.Split('\n').Where(line => line.Contains("const restServiceUrl") ||
+                        line.Contains("const optionsRestUrl") || line.Contains("function getSettings") || line.Contains("function updateSetting$2")).ToArray();
+                    foreach (var line in sharedLines) source = source.Replace(line + "\n", "");
+                    source = "import { m as restServiceUrl, O as getSettings, Q as updateSetting$2 } from \"./main-test.js\";\n" + source;
+                    using var shared = new StreamWriter(zip.CreateEntry("start/assets/main-test.js").Open());
+                    shared.WriteLine(string.Join('\n', sharedLines).Replace("updateSetting$2", "updateSetting").Replace("key2", "key"));
+                    shared.Write("export {restServiceUrl as m, getSettings as O, updateSetting as Q};");
+                }
+                using (var writer = new StreamWriter(zip.CreateEntry("start\\assets\\app-updated.js").Open())) writer.Write(source);
+                using var driverLabels = new StreamWriter(zip.CreateEntry("start\\assets\\app-driverlabels-test.js").Open());
+                driverLabels.Write("const driverLabels = true;");
+            }
             File.WriteAllText(Path.Combine(root, "UserData", "player", "Settings.JSON"), "{\"Miscellaneous\":{\"WebUI port\":" + port + "}}");
         }
         try
@@ -191,6 +207,7 @@ public sealed class LmuApiRoutesTests
         Assert.Equal("127.0.0.1", routes.Resolve(HttpMethod.Get, "/navigation/state").Host);
         Assert.Equal(64, routes.SourceSha256.Length);
         Assert.Contains("/track/example/trackmap", routes.Resolve(HttpMethod.Get, "/rest/race/track/example/trackmap").AbsolutePath);
+        Assert.EndsWith("/UIScreen/TireManagement", routes.Resolve(HttpMethod.Get, "/rest/garage/UIScreen/TireManagement").AbsolutePath);
     }
 }
 

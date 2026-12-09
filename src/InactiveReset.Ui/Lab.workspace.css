@@ -79,6 +79,7 @@
 .vehicle-class[data-class-color=lmp3]{--class-ink:#b58af4}
 .vehicle-class[data-class-color=hypercar]{--class-ink:#f88888}
 .vehicle-class[data-class-color=lmp2-elms]{--class-ink:#f2a05b}
+.vehicle-class[data-class-color=innovative]{--class-ink:#b8b8b8}
 
 /* Futuristic workspace */
 @font-face {

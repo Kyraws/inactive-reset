@@ -74,6 +74,46 @@ public sealed class MotionLayoutTests
         image[3]=0xf0;Assert.Throws<GateException>(()=>CodeAnchor.Resolve(image,a,"EngineSetterSlot"));
     }
 
+    [Fact]
+    public void AlternateAnchorShapesMustHaveOneMatchInTotal()
+    {
+        var anchor = JsonNode.Parse("""
+            {"pattern":"90 C3","kind":"shape","alternate":{"pattern":"66 90","kind":"shape"}}
+            """)!.AsObject();
+        Assert.Equal(0, CodeAnchor.Resolve(new byte[] { 0x66, 0x90 }, anchor, "test").At);
+        var error = Assert.Throws<GateException>(() =>
+            CodeAnchor.Resolve(new byte[] { 0x66, 0x90, 0xC3 }, anchor, "test"));
+        Assert.Contains("ambiguous", error.Message);
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(13)]
+    public void LinkedBodyVectorKeepsEveryMember(int count)
+    {
+        const ulong begin = 0x10000;
+        var addresses = Enumerable.Range(0, count).Select(i => 0x20000UL + (ulong)i * 8).ToArray();
+        var bytes = addresses.SelectMany(BitConverter.GetBytes).ToArray();
+        Assert.Equal(addresses, MotionLayout.ReadLinkedBodies((at, length) =>
+        {
+            Assert.Equal(begin, at);
+            Assert.Equal(bytes.Length, length);
+            return bytes;
+        }, begin, begin + (ulong)bytes.Length));
+    }
+
+    [Fact]
+    public void UnknownOrInvalidLinkedBodyVectorsAreRefused()
+    {
+        const ulong begin = 0x10000;
+        byte[] UnexpectedRead(ulong _, int size) => throw new InvalidOperationException($"Unexpected read of {size} bytes.");
+        Assert.Throws<GateException>(() => MotionLayout.ReadLinkedBodies(UnexpectedRead, begin, begin + 14 * 8));
+        Assert.Throws<GateException>(() => MotionLayout.ReadLinkedBodies(UnexpectedRead, begin, begin + 12 * 8 + 1));
+        var duplicate = Enumerable.Repeat(0x20000UL, 13).SelectMany(BitConverter.GetBytes).ToArray();
+        Assert.Throws<GateException>(() => MotionLayout.ReadLinkedBodies((_, _) => duplicate, begin, begin + 13 * 8));
+        Assert.Throws<GateException>(() => MotionLayout.ReadLinkedBodies((_, _) => [], begin, begin + 13 * 8));
+    }
+
     [Fact] public void AnUnavailableFeatureFailsBeforeAnyProcessMemoryAccess()
     {
         using var process=Process.GetCurrentProcess();
@@ -103,6 +143,23 @@ public sealed class MotionLayoutTests
         var discovered=MotionLayout.Discover(image,hash).ToJson();
         Assert.True(JsonNode.DeepEquals(Fixture()["fields"],discovered["fields"]));
         Assert.Equal(hash,discovered["executableSha256"]!.GetValue<string>());
+    }
+
+    [LocalDumpFact("E3550310")]
+    public void Build15000DiscoversAndVerifiesAllMotionProbes()
+    {
+        var image = File.ReadAllBytes(LocalDumpFactAttribute.PathFor("E3550310"));
+        const string hash = "E3550310CFFE57B8ABDEF8A78AD5A40416AB777F1E328B0CBDE7EF7B2D345A3F";
+        var profile = AutomaticOffsets.Discover(image, hash, "1.5.0.0");
+        Assert.True(profile["motion"] is not null, profile["motionUnavailableReason"]?.GetValue<string>());
+        var layout = MotionLayout.FromJson(profile["motion"]!.AsObject(), hash);
+        Assert.Equal(104, layout.ProbeCount);
+        layout.VerifyProbes((rva, length) => image.AsSpan((int)rva, length).ToArray());
+        Assert.Equal((0x15A68UL, 0x1905DUL, 0x17C28UL, 0x17C30UL, 0x320UL),
+            (layout.VehicleEuler, layout.VehiclePoseDirty, layout.VehicleRoadPointer, layout.VehicleRoadQuery, layout.PhysicsPoseReset));
+        Assert.Equal((0x310UL, 0x318UL, 0x120UL, 0x70UL, 0x77UL),
+            (layout.TyreCount, layout.TyreRecords, layout.TyreRecordStride, layout.TyreFlag0, layout.TyreFlag1));
+        Assert.Equal((0x46E0UL, 0x46F8UL, 0x3DD57DDUL), (layout.GearRevBase, layout.GearActiveRevOverride, layout.PauseFlagRva));
     }
 
     [LocalDumpFact("66942337")]

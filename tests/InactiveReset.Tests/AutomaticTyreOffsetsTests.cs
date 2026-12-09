@@ -4,6 +4,31 @@ using Xunit;
 namespace InactiveReset.Tests;
 public sealed class AutomaticTyreOffsetsTests
 {
+    [Trait("Category", "LocalGame")]
+    [LocalDumpFact("E3550310")]
+    public void Build15000_discovers_and_verifies_the_tyre_layout()
+    {
+        var image = File.ReadAllBytes(LocalDumpFactAttribute.PathFor("E3550310"));
+        const string hash = "E3550310CFFE57B8ABDEF8A78AD5A40416AB777F1E328B0CBDE7EF7B2D345A3F";
+        var directory = Directory.CreateTempSubdirectory("inactive-reset-tyres-");
+        byte[] Read(ulong rva, int length) => image.AsSpan((int)rva, length).ToArray();
+        try
+        {
+            var profile = AutomaticTyreOffsets.LoadOrDiscover(directory.FullName, hash, () => image, Read);
+            var reset = profile["reset"]!;
+            Assert.Equal("0xC", reset["compoundOffset"]!.GetValue<string>());
+            Assert.Equal("0x10", reset["freshFlagsOffset"]!.GetValue<string>());
+            Assert.Equal("0xF0", reset["heatWearOffset"]!.GetValue<string>());
+            Assert.Equal("0x6C0", reset["wheelStride"]!.GetValue<string>());
+            Assert.Equal("0xA28", reset["thermalNodesTableOffset"]!.GetValue<string>());
+            Assert.Equal("0xFD0", reset["tyreBulkTemperatureOffset"]!.GetValue<string>());
+            var cached = AutomaticTyreOffsets.LoadOrDiscover(directory.FullName, hash,
+                () => throw new InvalidOperationException("Verified tyre probes should reuse the cache."), Read);
+            Assert.True(JsonNode.DeepEquals(profile, cached));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void Anchors_follow_moved_code_and_operands_and_reject_missing_or_duplicate_code()
     {

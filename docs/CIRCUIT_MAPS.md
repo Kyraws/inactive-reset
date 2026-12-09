@@ -12,7 +12,8 @@ slots remain in Practice tools, where **Save as named** makes a permanent copy
 of the saved capture, including its original pose, speed, gear and other metadata.
 
 Choose **Map layout** when the recorded track cannot be matched uniquely to the
-installed or cached catalog. Different event configurations can share a circuit
+installed or cached catalog. The picker shows layouts for the selected circuit.
+Different event configurations can share a circuit
 name, so the app does not guess between them. This choice affects only the map;
 it does not load a track or change the checkpoint's placement eligibility.
 
@@ -31,6 +32,9 @@ position. Points without coordinates remain available in the list.
 
 Successful responses are cached by exact catalog layout ID under
 `data/circuit-maps/`. Cached layout metadata is available after LMU closes.
+When a layout gets a new ID, the installed catalog takes precedence over older
+cached IDs for the same scene and event. Offline, the most recently fetched
+cache entry for that scene and event supplies the layout.
 **Refresh map** requests new geometry; a failed refresh retains a valid saved map
 and labels it accordingly. Refresh after installing changed track content.
 No fixed compass direction or game-menu rotation is implied by the display.

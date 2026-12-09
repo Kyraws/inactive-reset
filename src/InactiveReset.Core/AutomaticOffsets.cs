@@ -8,7 +8,7 @@ namespace InactiveReset.Core;
 /// <summary>Derive a build's addresses locally from its decrypted mapped code.</summary>
 public static class AutomaticOffsets
 {
-    public const int ResolverVersion = 5;
+    public const int ResolverVersion = 6;
     private static readonly object CacheGate = new();
     private static (string Hash, string Version, string Code, string Json)? _verified;
 

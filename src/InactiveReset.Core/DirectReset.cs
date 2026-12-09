@@ -119,8 +119,7 @@ public static class DirectReset
             });
         }catch(Exception ex){bool paused;try{paused=pause.IsPaused;}catch{paused=false;}
             throw new GateException((paused?"Direct reset failed; physics remains paused after a possible partial update. Restart LMU before another reset. ":"Direct reset failed. ")+ex.Message);}
-        duration.Stop();hold?.Restore();
-        progress("Pit state cleared; sector and out-lap state repaired. Cross the line to start a clean timed lap. Simulation resumed; observing the direct reset.");
+        duration.Stop();
         var wait=Stopwatch.StartNew();
         TelemetrySnapshot? resumed=null;
         do{
@@ -130,6 +129,9 @@ public static class DirectReset
                 if(resumed==null){
                     if(after.Gear!=(restoreSpeed?checkpoint.Gear:0))throw new GateException("Direct reset resumed without the requested gear.");
                     resumed=after;
+                    // Capture the first resumed telemetry before Hold Brakes makes synchronous menu requests.
+                    hold?.Restore();
+                    progress("Pit state cleared; sector and out-lap state repaired. Cross the line to start a clean timed lap. Simulation resumed; observing the direct reset.");
                 }
                 if(after.ElapsedTime-frozen>=2){
                     RequireDriver(menu.GameStateAsync(cancellation).GetAwaiter().GetResult());

@@ -97,16 +97,18 @@ writes are not automatically repeated.
 
 `LmuSessionClient` recovers routes from the running install's `Bin/UI.zip` (or the
 located install before launch) without executing JavaScript. It finds the unique
-`start/assets/app-*.js` bundle, resolves supported named helpers and URL constants,
-and checks their HTTP wrappers, parameter expressions and known request shapes.
+`start/assets/app-*.js` menu bundle, skipping the driver-label overlay. It resolves
+supported named helpers and URL constants, including the settings helpers imported
+from LMU 1.5's shared module, and checks their HTTP wrappers, parameter expressions
+and known request shapes.
 Changed route prefixes and leaf names are supported when those helper shapes
 remain identifiable. The configured `WebUI port` is read from `Settings.JSON`;
 requests always use `127.0.0.1`, with redirects and proxies disabled. Port 6397 is
 the recorded build's setting, rather than a discovery assumption.
 
 Each request resolves the selected bundle and port afresh, with one shared
-resolution for the five parallel GETs in a setup read. Parsing is reused only for
-the same full script SHA-256 and port. Missing, ambiguous or conflicting helpers,
+resolution for the five parallel GETs in a setup read. Parsing is reused only when
+the bundle contents and port match. Missing, ambiguous or conflicting helpers,
 unsupported expressions and detected request-shape changes refuse use before
 that request is sent. There is no fallback to stale routes and no automatic retry
 of a failed write. Helper renaming/minification, arbitrary payload changes,

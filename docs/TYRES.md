@@ -20,6 +20,14 @@ Drive to restore the pending records. Once Drive consumes them, cancellation
 does not undo the fitted tyres. Unsupported builds refuse the reset. If a newly loaded session reports a compound/inventory mismatch, press Drive once and return to the garage before retrying; the tool refuses to write stale inventory records. Temperature
 is an initial condition; the tyres continue heating and cooling normally.
 
+After selecting a different set, press Drive to fit it and return to the
+garage before preparing it. In LMU 1.5 build 15000, the Lamborghini SC63 at
+Barcelona verified 70% condition and 60 °C on fitted Soft tyres during a
+garage teleport, and 69% and 60 °C on Medium using standalone preparation.
+With the fitted Wet set in the reserved slot, Drive replaced the staged 70%
+with 100%. The app checks for a pending tyre change before staging and requires
+100% condition for that reserved Wet set. A Wet trial at 100% verified 60 °C.
+
 All four settings are validated and copied before preparation. Condition is
 written to each wheel's selected inventory record; thermal writes apply only to
 wheels with initial heat enabled. After Drive, each wheel is checked against its
@@ -52,10 +60,10 @@ different build's addresses. Captured telemetry uses the compiler-generated SDK
 layout independently.
 
 Cache reuse also derives the field values again from the verified code operands.
-Altered values or incomplete probes trigger fresh discovery. The current
-resolver was checked against the recorded 1.4.2.0 image and a modified copy with
-moved globals and structure offsets. This demonstrates relocation handling;
-it does not guarantee compatibility with an unseen game patch.
+Altered values or incomplete probes trigger fresh discovery. Tyre resolver 3
+passed discovery and cache verification against the recorded LMU 1.5 build
+15000 image. The build 14200 image and its modified copy with moved globals and
+structure offsets also passed.
 
 ## Engine evidence, 2026-10-07
 
