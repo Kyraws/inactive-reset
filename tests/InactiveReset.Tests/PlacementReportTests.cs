@@ -13,6 +13,20 @@ namespace InactiveReset.Tests;
 /// </summary>
 public sealed class PlacementReportTests
 {
+    [Fact]
+    public void ControlBeforeDestinationDoesNotVerifyArrivalAndSmallMotionStillWarns()
+    {
+        var target = new Vec3(57, 0, 0);
+        Assert.False(ArrivalCheck.AtDestination(default, target));
+        Assert.True(ArrivalCheck.AtDestination(new Vec3(57.0064f, .062f, 0), target));
+        var arrival = new ArrivalState { Valid = true, ControlOwner = 0, Gear = 0 };
+        Assert.True(ArrivalCheck.Verify(arrival).Verified);
+        arrival.MotionState[5] = .00084f;
+        var check = ArrivalCheck.Verify(arrival);
+        Assert.False(check.Verified);
+        Assert.Contains("could not be verified", Assert.Single(check.Anomalies));
+    }
+
     [Theory]
     [InlineData(true, OutcomeSeverity.Good)]
     [InlineData(false, OutcomeSeverity.Warning)]

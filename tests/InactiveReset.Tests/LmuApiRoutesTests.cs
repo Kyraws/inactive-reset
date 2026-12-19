@@ -33,7 +33,6 @@ public sealed class LmuApiRoutesTests
         function updateSetting$2(key2, valueType, newValue) { return postJson(optionsRestUrl + valueType.toLowerCase(), {optionEntry: key2, value: newValue}); }
         function postCar(id2) { const body2 = {id: id2, paintBlobID: null, teamName: null, vehicleNumber: null}; return postText(`${garageRestUrl}SetCurrentVehicle`, JSON.stringify(body2)); }
         function getGrid(saveJson) { return postJsonAndGetJson(`${sessionsRestUrl}Championship/getGrid`, saveJson); }
-        function getDefaultPresetForTrack(sceneDesc) { return postJson(`${sessionsRestUrl}SessionPresets/getDefaultPresetForTrack`, sceneDesc ? {trackName: sceneDesc} : null); }
         function refreshSetups() { return postJson(`${garageRestUrl}refreshsetups`, null); }
         function requestPreset() { return postJson(`${sessionsRestUrl}SessionPresets/requestPreset`, null); }
         function applyPreset(preset) { return postJson(`${sessionsRestUrl}SessionPresets/applyPreset`, preset); }
@@ -91,7 +90,7 @@ public sealed class LmuApiRoutesTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Package_replacement_and_settings_changes_invalidate_recovered_routes(bool split)
+    public async Task Package_replacement_and_settings_changes_invalidate_recovered_routes(bool split)
     {
         var root = Path.Combine(Path.GetTempPath(), "ir-api-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "Bin"));
@@ -122,6 +121,19 @@ public sealed class LmuApiRoutesTests
         {
             Write(Menu, 6397);
             var original = LmuApiRoutes.Load(root);
+            using var http = new HttpClient(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{}") }));
+            var running = true;
+            using var bundle = File.OpenRead(Path.Combine(root, "Bin", "UI.zip"));
+            var reset = new LmuSessionClient(http).ForReset(root, bundle, () => running);
+            await reset.GameStateAsync();
+            running = false;
+            await Assert.ThrowsAsync<GateException>(() => reset.GameStateAsync());
+            running = true;
+            File.WriteAllText(Path.Combine(root, "UserData", "player", "Settings.JSON"), """{"Miscellaneous":{"WebUI port":6402}}""");
+            await Assert.ThrowsAsync<GateException>(() => reset.GameStateAsync());
+            bundle.Dispose();
+            await Assert.ThrowsAsync<GateException>(() => reset.GameStateAsync());
             Write(Menu.Replace("SaveLoad/loadGame", "SaveLoad/loadV2"), 6402);
             var updated = LmuApiRoutes.Load(root);
             Assert.NotEqual(original.SourceSha256, updated.SourceSha256);
@@ -197,6 +209,9 @@ public sealed class LmuApiRoutesTests
         await client.SetupAsync();
         Assert.Equal(5, requests);
         Assert.Equal(1, routeReads);
+        await client.CatalogAsync();
+        Assert.Equal(7, requests);
+        Assert.Equal(2, routeReads);
     }
 
     [Trait("Category", "LocalGame")]

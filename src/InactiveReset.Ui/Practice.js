@@ -8,14 +8,36 @@ function esc(s) {
 // Keep preparation choices when moving between the application's workspaces.
 let practicePreferences = {};
 try { practicePreferences = JSON.parse(sessionStorage.getItem('practice-preferences') || '{}'); } catch {}
+let tyreMode = ['live','custom'].includes(practicePreferences.tyreMode) ? practicePreferences.tyreMode : 'captured';
+let wheelModes = Array(4).fill(tyreMode);
+const storedCustom = {};
+function setWheelModes(modes) {
+  wheelModes = modes;
+  tyreMode = modes.every(m=>m===modes[0]) ? modes[0] : 'mixed';
+  for(const name of ['Live','Captured','Custom'])document.getElementById('mode'+name).checked=tyreMode===name.toLowerCase();
+}
+function chooseTyreMode(mode) {
+  setWheelModes(Array(4).fill(mode));
+  updateTyreSettings();
+}
+function restoreWheelModes(saved) {
+  const modes=saved.wheelModes;
+  setWheelModes(Array.isArray(modes)&&modes.length===4&&modes.every(m=>['live','custom','captured'].includes(m))
+    ? [...modes] : Array(4).fill(['live','custom'].includes(saved.tyreMode)?saved.tyreMode:'captured'));
+}
+restoreWheelModes(practicePreferences);
+document.getElementById('rollingStart').checked = practicePreferences.rollingStart !== false;
+document.getElementById('brakeTemperature').value = practicePreferences.brakeTemperature ?? '0';
 function savePracticePreferences() {
   const wheels = {};
-  for (const wheel of TYRE_WHEELS) wheels[wheel] = {
+  for (const wheel of TYRE_WHEELS) wheels[wheel] = storedCustom[wheel] ?? {
     condition:document.getElementById('tyreCondition'+wheel).value,
     heat:document.getElementById('tyreTemperature'+wheel).value,
+    brake:document.getElementById('tyreBrake'+wheel).value,
     enabled:document.getElementById('tyreTemperatureEnabled'+wheel).checked
   };
-  practicePreferences = {wheels,apply:document.getElementById('freshOnPlace').checked,
+  practicePreferences = {wheels,tyreMode,wheelModes:[...wheelModes],brakeTemperature:document.getElementById('brakeTemperature').value,
+    rollingStart:document.getElementById('rollingStart').checked,showOtherCars:practicePreferences.showOtherCars,
     checkpoint:destinationState.session ? document.getElementById('cp').value : practicePreferences.checkpoint};
   try { sessionStorage.setItem('practice-preferences',JSON.stringify(practicePreferences)); } catch {}
 }
@@ -124,40 +146,32 @@ function speedRestorationIssue() {
       return timelineSelection.RollingUnavailableReason || 'Speed & gear are unavailable for this recorded frame.';
     return destinationState.rollingStartSupported ? '' : 'Speed & gear are unavailable for this build.';
   }
-  if (destinationState.game?.protected) return 'Teleporting is disabled with EAC on. Close LMU and choose Launch local play, then load single-player Practice.';
   const checkpoint = visibleCheckpoints.find(c => c.id === document.getElementById('cp').value);
   if (!checkpoint) return 'Choose a checkpoint first.';
-  if (!destinationState.rollingStartSupported) return 'Speed & gear are unavailable for this game build. Use Standing teleport.';
-  if (!checkpoint.rollingEligible) return (checkpoint.rollingUnavailableReason || 'Speed & gear are unavailable for this checkpoint.') + ' Use Standing teleport.';
+  if (!destinationState.rollingStartSupported) return 'Speed & gear are unavailable for this game build.';
+  if (!checkpoint.rollingEligible) return checkpoint.rollingUnavailableReason || 'Speed & gear are unavailable for this checkpoint.';
   if (!compatibleVehicle(destinationState.session, checkpoint.vehicle, checkpoint.vehicleCompatibilityKey))
-    return `Captured in ${practiceVehicleModel(checkpoint)}. Currently driving ${practiceVehicleModel(destinationState.session)}. Speed & gear require a compatible capture car. Use Standing teleport for this car.`;
+    return `Captured in ${practiceVehicleModel(checkpoint)}. Currently driving ${practiceVehicleModel(destinationState.session)}. Speed & gear require a compatible capture car.`;
   return '';
 }
-function canRestoreSpeed() { return !speedRestorationIssue(); }
+function teleportMode(standing = false) {
+  if (standing || !document.getElementById('rollingStart').checked) return {restoreSpeed:false};
+  const reason = speedRestorationIssue();
+  return {restoreSpeed:!reason, reason};
+}
+function destinationLocked(s) { return !!s?.busy && !s.tyresPending; }
 function placementIssue() {
   const s = destinationState;
   const garage = s.inGarage ?? s.tyreRules?.inGarage;
   const directReset = garage === false && s.rollingStartSupported;
   const lap = timelineSelection?.lap;
   return practiceAccessIssue() ||
-    (s.busy && !(directReset && s.phase === 'WaitingToClear') ? 'Wait for the current operation to finish.' :
+    (destinationLocked(s) && !(directReset && s.phase === 'WaitingToClear') ? 'Wait for the current operation to finish.' :
       !s.connected || !s.session ? 'Load single-player Practice to capture a position and teleport back to it.' :
       garage !== true && !directReset ? 'On-track reset is unavailable. Return to the garage to place a checkpoint.' :
       lap && (lap.Identity.Track.toLowerCase() !== s.session.track.toLowerCase() || !compatibleVehicle(s.session, lap.Identity.Vehicle, lap.VehicleCompatibilityKey)) ? 'Load the recorded layout and a compatible car to teleport.' :
       lap?.Identity.ExecutableSha256 && s.build && !lap.Identity.ExecutableSha256.toLowerCase().startsWith(s.build.toLowerCase()) ? 'Recorded teleport requires the LMU build used for this lap.' :
-      !timelineSelection && !document.getElementById('cp').value ? 'Choose a teleport target.' : tyrePlacementIssue(s));
-}
-function renderDestinationSpeed() {
-  const checkpoint = visibleCheckpoints.find(c => c.id === document.getElementById('cp').value);
-  const eligible = canRestoreSpeed();
-  const hint = !checkpoint ? '' : eligible
-    ? ((destinationState.inGarage ?? destinationState.tyreRules?.inGarage) === true ? 'Speed & gear restore automatically. Neutral, pedals released after Drive.' : 'Speed & gear restore automatically.')
-    : speedRestorationIssue();
-  document.getElementById('restoreSpeedHint').textContent = hint;
-  document.getElementById('restoreSpeedHint').hidden = !hint;
-  document.getElementById('destinationSpeed').textContent = !checkpoint ? ''
-    : Number.isFinite(checkpoint.speedKmh) ? checkpoint.speedKmh.toFixed(1) + ' km/h captured'
-    : 'Captured speed unavailable';
+      !timelineSelection && !visibleCheckpoints.some(c => c.id === document.getElementById('cp').value) ? 'Choose a teleport target.' : s.tyresPending && directReset ? 'Waiting for Drive to finish.' : '');
 }
 function updateDestination() {
   timelineSelection = null;
@@ -167,46 +181,102 @@ function updateDestination() {
   updatePlacementControls();
 }
 
-function speedReadyCheckpoints(quick = false) {
-  const s = destinationState;
-  if (!(s.game?.running ?? s.connected) || !s.session) return [];
-  return visibleCheckpoints.filter(c => !!c.quick === quick && compatibleVehicle(s.session, c.vehicle, c.vehicleCompatibilityKey) &&
-    c.rollingEligible && Number.isFinite(c.speedKmh) && c.speedKmh >= 0.5 && Number.isInteger(c.gear) && c.gear > 0)
-    .sort((a,b) => (a.lapDistance || 0) - (b.lapDistance || 0) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+let savedDestinations = [], quickDestinations = [];
+function rollingDetails(point) {
+  if (!point.rollingEligible || !destinationState.rollingStartSupported ||
+      !compatibleVehicle(destinationState.session, point.vehicle, point.vehicleCompatibilityKey)) return '';
+  return motionDetails(point.speedKmh, point.gear);
+}
+function motionDetails(speedKmh, gear) {
+  const speed = Number.isFinite(speedKmh) ? speedKmh.toFixed(1) + ' km/h' : 'Speed unknown';
+  return speed + ' \u00b7 G' + (gear ?? '-');
 }
 
-const cyclePositions = new Map();
 function cycleCheckpoint(direction, quick = false) {
-  if (destinationState.busy || placementSubmitting) return;
-  const list = speedReadyCheckpoints(quick);
+  if (destinationLocked(destinationState) || placementSubmitting) {
+    showNotice('Wait for the current operation before changing checkpoints.');
+    return false;
+  }
+  const list = quick ? quickDestinations : savedDestinations;
   if (!list.length) {
-    showNotice('No speed-ready ' + (quick ? 'Quick Captures' : 'Saved Checkpoints') + ' for this layout and car.');
-    return;
+    showNotice('No ' + (quick ? 'Quick Captures' : 'Saved Checkpoints') + ' for this layout' + (quick ? ' and car.' : '.'));
+    return false;
   }
   const select = document.getElementById('cp');
-  const key = JSON.stringify([destinationState.session.track, destinationState.session.vehicleCompatibilityKey || destinationState.session.vehicle, quick]);
-  const selected = list.some(c => c.id === select.value) ? select.value : cyclePositions.get(key);
-  const index = list.findIndex(c => c.id === selected);
+  const index = list.findIndex(c => c.id === select.value);
   const checkpoint = list[index < 0 ? (direction < 0 ? list.length - 1 : 0) : (index + direction + list.length) % list.length];
-  cyclePositions.set(key, checkpoint.id);
   select.value = checkpoint.id;
   updateDestination();
   renderCheckpoints(destinationState);
   announceTarget(checkpoint.name);
-  showNotice('Selected ' + checkpoint.name + ' · ' + checkpoint.speedKmh.toFixed(1) + ' km/h · gear ' + checkpoint.gear + (destinationState.game?.protected ? '. Saved for practice with EAC off.' : '. Teleport when ready.'));
+  showNotice('Selected ' + checkpoint.name + ' - ' + lapElement('destinationSpeed').textContent + (destinationState.game?.protected ? '. Saved for practice with EAC off.' : '. Teleport when ready.'));
 }
 
-async function runPracticeInput(action) {
-  if (action === 'capture') await quickCapture();
-  else if (action === 'teleport') await resetFromHotkey();
-  else if (action === 'standing') await resetFromHotkey(true);
-  else if (action === 'nextQuick') cycleCheckpoint(1, true);
-  else if (action === 'previousQuick') cycleCheckpoint(-1, true);
-  else if (action === 'clearQuick') await clearQuick();
-  else if (action === 'previous' || action === 'next') cycleCheckpoint(action === 'previous' ? -1 : 1);
+let inputRequest = 0, pendingInput = null, checkpointTime = -Infinity;
+function inputContext(s) {
+  return JSON.stringify([s.pid, s.session?.track, s.session?.vehicle, s.session?.vehicleCompatibilityKey,
+    s.operationId, s.phase, !!s.busy, !!s.game?.protected]);
+}
+
+function beginPracticeInput(action) {
+  if (placementSubmitting) {
+    showNotice('Wait for the current operation to finish.');
+    return;
+  }
+  if (pendingInput) {
+    pendingInput.actions.push(action);
+    return;
+  }
+  if (action !== 'capture' && action !== 'clearQuick' && destinationState.session &&
+      performance.now() - checkpointTime < 700) {
+    runPracticeInput(action);
+    return;
+  }
+  pendingInput = {actions:[action], context:inputContext(destinationState)};
+  return ++inputRequest;
+}
+
+function finishPracticeInput(id, state) {
+  if (!pendingInput || id !== inputRequest) return;
+  const {actions, context} = pendingInput;
+  pendingInput = null;
+  if (!state) {
+    showNotice(state === false ? 'Focus or bindings changed. Press again in LMU.' :
+      'Could not refresh checkpoints. Press again.');
+    return;
+  }
+  const changed = context !== inputContext(state);
+  ++latestRefresh;
+  checkpointTime = performance.now();
+  renderCheckpoints(state);
+  for (const action of actions) {
+    if (changed && (action === 'teleport' || action === 'standing')) {
+      showNotice('Practice session or operation changed. Check the target and press again.');
+      return;
+    }
+    if (placementSubmitting) {
+      showNotice('Wait for the current operation to finish.');
+      return;
+    }
+    if (runPracticeInput(action) === false) return;
+  }
+}
+
+function runPracticeInput(action) {
+  if (action === 'capture') return quickCapture();
+  if (action === 'teleport') return resetFromHotkey();
+  if (action === 'standing') return resetFromHotkey(true);
+  if (action === 'nextQuick') return cycleCheckpoint(1, true);
+  if (action === 'previousQuick') return cycleCheckpoint(-1, true);
+  if (action === 'clearQuick') return clearQuick();
+  if (action === 'previous' || action === 'next') return cycleCheckpoint(action === 'previous' ? -1 : 1);
 }
 
 function renderCheckpoints(s) {
+  if (pendingInput && pendingInput.context !== inputContext(s)) {
+    pendingInput = null;
+    showNotice('Practice session or operation changed. Press again.');
+  }
   const before = destinationState.session;
   const recordingContextChanged = before?.track !== s.session?.track || before?.vehicle !== s.session?.vehicle ||
     before?.vehicleCompatibilityKey !== s.session?.vehicleCompatibilityKey || destinationState.build !== s.build ||
@@ -221,8 +291,17 @@ function renderCheckpoints(s) {
   const scroll = select.scrollTop;
   const sameTrack = select.dataset.track === (s.session?.track || '').toLowerCase();
   const session = s.session;
-  const list = session ? (s.checkpoints || []).filter(c =>
-    c.track.toLowerCase() === session.track.toLowerCase() && (!c.quick || compatibleVehicle(session, c.vehicle, c.vehicleCompatibilityKey))) : [];
+  const scoped = session ? (s.checkpoints || []).filter(c =>
+    c.track.toLowerCase() === session.track.toLowerCase() &&
+    ((!c.quick && practicePreferences.showOtherCars !== false) || compatibleVehicle(session, c.vehicle, c.vehicleCompatibilityKey))) : [];
+  function destinations(quick) {
+    return scoped.filter(c => !!c.quick === quick)
+      .sort((a,b) => (a.lapDistance ?? 0) - (b.lapDistance ?? 0) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map((point,index) => ({...point, number:index + 1}));
+  }
+  savedDestinations = destinations(false);
+  quickDestinations = destinations(true);
+  const list = savedDestinations.concat(quickDestinations);
   visibleCheckpoints = list;
   const options = '<option value="">Choose a destination</option>' + list.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
   // Polling must not rebuild an open selector or interrupt keyboard selection.
@@ -234,7 +313,7 @@ function renderCheckpoints(s) {
   if (session && chosen && !select.value) { practicePreferences.checkpoint = ''; savePracticePreferences(); }
   select.scrollTop = sameTrack ? scroll : 0;
   select.dataset.track = (session?.track || '').toLowerCase();
-  select.disabled = !!s.busy || !list.length;
+  select.disabled = destinationLocked(s) || !list.length;
   if (recordingContextChanged && recordedLapRows) updateRecordedLaps();
   updatePlacementControls();
 }
@@ -306,6 +385,7 @@ async function refreshState(request) {
     return;
   }
   if (request !== latestRefresh) return;
+  checkpointTime = performance.now();
   renderStatus(s);
 
   renderSession(s);
@@ -319,11 +399,12 @@ async function refreshState(request) {
   document.getElementById('capBtn').disabled = !canCapture(s);
   document.getElementById('cancelBtn').disabled = !s.busy;
   document.getElementById('cancelBtn').hidden = !s.busy;
-  document.getElementById('tyreSetup').disabled = !!s.busy;
+  for (const id of ['tyreSetup','tyreModes','allCondition','allTemperature','brakeTemperature'])
+    document.getElementById(id).disabled = !!s.busy;
   const applyTyres = document.getElementById('freshOnPlace');
-  applyTyres.disabled = !!s.busy || !applyTyres.checked && (!!s.game?.protected || !s.tyreRules);
+  applyTyres.checked = !!(s.preparingTyres ?? s.tyresPending);
   updateTyreSettings();
-  document.getElementById('tyreResetHint').textContent = accessIssue || (s.tyreRulesError ? s.tyreRulesError : !s.session ? 'Load single-player Practice, then prepare tyres from its garage.' : garage === true ? 'Press Drive when prompted.' : 'Return to the garage to prepare tyres.');
+  document.getElementById('tyreResetHint').textContent = accessIssue || (s.tyreRulesError ? s.tyreRulesError : !s.session ? 'Load single-player Practice, then prepare tyres from its garage.' : garage === true ? 'Prepare before ordinary Drive or a Custom teleport. Uncheck to cancel before Drive.' : 'Use Custom for on-track overrides.');
   updateTyreAction();
 
   // Both launches are refused while the game is up, so say so with the control
@@ -379,29 +460,50 @@ async function quickCapture() {
     await refresh();
     updateDestination();
     const selected = document.getElementById('cp').value === res.id;
-    if (selected) announceTarget(visibleCheckpoints.find(c => c.id === res.id).name + ' saved');
-    const next = selected ? placementIssue() || speedRestorationIssue() || 'Use Teleport with speed & gear to return.' :
+    if (selected) {
+      const checkpoint = visibleCheckpoints.find(c => c.id === res.id);
+      announceTarget(checkpoint.name + ' saved');
+      if (Number.isFinite(checkpoint.speedKmh) && checkpoint.speedKmh < 0.5) {
+        showNotice('Saved · Standing start', false);
+        return;
+      }
+    }
+    const next = selected ? placementIssue() || lapElement('destinationSpeed').textContent :
       'Choose it in Practice when it appears for this track.';
-    showNotice((selected ? 'Quick capture saved and selected. ' : 'Quick capture saved. ') + next);
+    showNotice((selected ? 'Quick capture saved and selected. ' : 'Quick capture saved. ') + next, false);
   } finally { quickCapturePending = false; }
 }
 
 let placementSubmitting = false;
 async function place(standing = false) {
-  const issue = placementIssue() || (standing ? '' : speedRestorationIssue());
+  const issue = placementIssue() || (wheelModes.includes('custom') && tyreDraftIssue());
   if (issue) { showNotice(issue); return; }
   const checkpoint = document.getElementById('cp').value;
   if (placementSubmitting) return;
   const directReset = (destinationState.inGarage ?? destinationState.tyreRules?.inGarage) === false;
   const body = timelineSelection ? {recording:timelineSelection.lap.SegmentId, sequence:timelineSelection.Sequence} : {checkpoint};
-  Object.assign(body, {directReset, restoreSpeed:!standing});
-  if (document.getElementById('freshOnPlace').checked) body.tyres = tyreOptions();
+  Object.assign(body, {directReset, restoreSpeed:teleportMode(standing).restoreSpeed});
+  body.tyreMode = tyreMode==='mixed'?'custom':tyreMode;
+  if(tyreMode==='mixed')body.wheelModes=[...wheelModes];
+  if (wheelModes.includes('custom')) {
+    const wheels = tyreOptions().wheels;
+    const brakes = wheelBrakes();
+    const tyres = wheels.map(w => w.temperatureCelsius || null);
+    if (brakes.some(Boolean) || tyres.some(Boolean)) body.heat = {tyres, brakes};
+    if (!destinationState.tyresPending) {
+      body.condition = wheels.map(w => w.conditionPercent);
+      const spots = flatSpotLevels().map((level,i)=>wheelModes[i]==='custom'?level:0);
+      if (spots.some(Boolean)) body.flatSpotPercent = spots;
+    }
+  }
+  if (destinationState.tyresPending) body.preparationId = destinationState.operationId;
   placementSubmitting = true;
+  pendingInput = null;
   try {
     const res = await api('/api/place', body);
     if (res.error) showNotice(res.error);
     await refresh();
-  } finally { placementSubmitting = false; }
+  } finally { placementSubmitting = false; updateTyreAction(); }
 }
 
 async function resetFromHotkey(standing = false) {
@@ -415,6 +517,16 @@ async function cancelPlacement() {
 }
 
 const TYRE_WHEELS = ['FL','FR','RL','RR'];
+function wheelBrakes() {
+  return TYRE_WHEELS.map((wheel,i) => {
+    if(tyreMode==='mixed' && wheelModes[i]!=='custom')return null;
+    const input = document.getElementById('tyreBrake'+wheel);
+    const value = Number(input.value);
+    if (input.validity?.badInput || !Number.isFinite(value) || value!==0 && (value<10 || value>1000))
+      throw Error(wheel+' brake temperature must be 10–1000 °C or blank.');
+    return value || null;
+  });
+}
 function updateTyreSettings() {
   for (const wheel of TYRE_WHEELS)
     document.getElementById('tyreTemperature' + wheel).disabled = !document.getElementById('tyreTemperatureEnabled' + wheel).checked;
@@ -442,18 +554,24 @@ function tyreOptions() {
   })};
 }
 
-async function resetTyres() {
-  if (practiceAccessIssue()) { showNotice(practiceAccessIssue()); return; }
-  if (destinationState.busy || placementSubmitting) return;
-  let tyres;
-  try { tyres = tyreOptions(); } catch (e) { showNotice(e.message); return; }
+async function toggleTyres() {
+  const toggle = document.getElementById('freshOnPlace');
+  if (destinationState.tyresPending) {
+    toggle.disabled = true;
+    return cancelPlacement();
+  }
+  toggle.checked = false;
+  if (practiceAccessIssue() || destinationState.busy || placementSubmitting || toggle.disabled) return;
+  toggle.disabled = true;
   placementSubmitting = true;
+  pendingInput = null;
   try {
+    const tyres = tyreOptions();
+    chooseTyreMode('custom');
     const res = await api('/api/tyres', {tyres});
-    if (!res.error && document.getElementById('practiceTyres').open) document.getElementById('practiceTyres').close();
-    await refresh();
-    if (res.error) document.getElementById('tyreResetHint').textContent = res.error;
-  } finally { placementSubmitting = false; }
+    if (res.error) showNotice(res.error);
+  } catch (e) { showNotice(e.message); }
+  finally { placementSubmitting = false; await refresh(); }
 }
 
 // Poll faster while a placement is running. The screen is the only cue now, so
@@ -474,9 +592,10 @@ for (const wheel of TYRE_WHEELS) {
   if (!saved) continue;
   document.getElementById('tyreCondition'+wheel).value = saved.condition;
   document.getElementById('tyreTemperature'+wheel).value = saved.heat;
+  document.getElementById('tyreBrake'+wheel).value = saved.brake ?? (Number(practicePreferences.brakeTemperature)||'');
   document.getElementById('tyreTemperatureEnabled'+wheel).checked = !!saved.enabled;
 }
-document.getElementById('freshOnPlace').checked = !!practicePreferences.apply;
+
 updateTyreSettings();
 refresh();
 schedule(700);
@@ -490,32 +609,37 @@ function updatePlacementControls() {
   const selected = visibleCheckpoints.find(c => c.id === lapElement('cp').value);
   lapElement('destinationName').textContent = timelineSelection?.label || (selected
     ? (selected.quick ? 'Quick Captures' : 'Saved Checkpoints') + ' · ' + selected.name : 'Choose a destination');
-  renderDestinationSpeed();
-  if (timelineSelection && Number.isFinite(timelineSelection.SpeedKmh))
-    lapElement('destinationSpeed').textContent = timelineSelection.SpeedKmh.toFixed(1) + ' km/h · gear ' + timelineSelection.Gear;
-  const issue = placementIssue(), speed = speedRestorationIssue();
-  lapElement('placeBtn').disabled = !!issue || !!speed;
-  lapElement('standingBtn').disabled = !!issue;
-  lapElement('placeHint').textContent = issue || (timelineSelection && speed) ||
+  const issue = placementIssue();
+  const {restoreSpeed, reason} = teleportMode();
+  const speed = timelineSelection ? timelineSelection.SpeedKmh : selected?.speedKmh;
+  const gear = timelineSelection ? timelineSelection.Gear : selected?.gear;
+  lapElement('destinationSpeed').textContent = !timelineSelection && !selected ? '' : restoreSpeed
+    ? 'Rolling · ' + motionDetails(speed, gear) : 'Standing start';
+  const hint = lapElement('restoreSpeedHint');
+  const wearMissing = wheelModes.includes('captured') && (timelineSelection || selected?.hasWear === false);
+  hint.textContent = !issue && (timelineSelection || selected)
+    ? [reason, wearMissing && 'No wear profile. Fitted wear stays live.'].filter(Boolean).join(' ') : '';
+  hint.hidden = !hint.textContent;
+  lapElement('placeBtn').disabled = !!issue;
+  lapElement('placeHint').textContent = issue ||
     ((destinationState.inGarage ?? destinationState.tyreRules?.inGarage) === true ? 'Press Drive in LMU when prompted.' : '');
 }
 
+function flatSpotLevels() {
+  return TYRE_WHEELS.map(wheel => Number(document.getElementById('flatSpot'+wheel).value));
+}
+
 function tyreDraftIssue() {
-  try { tyreOptions(); return ''; } catch (e) { return e.message; }
+  try { tyreOptions(); wheelBrakes(); return ''; } catch (e) { return e.message; }
 }
 
 function updateTyreAction() {
-  const s = destinationState, issue = tyreDraftIssue();
+  const s = destinationState, issue = tyreMode==='mixed'||Object.keys(storedCustom).length ? 'Garage preparation requires all four wheels in Custom.' : tyreDraftIssue() ||
+    (flatSpotLevels().some(Boolean) ? 'Flat spots apply on teleport only. Set them to Off for garage preparation.' : '');
   lapElement('tyreDraftError').textContent = issue;
-  lapElement('tyreResetBtn').disabled = !!practiceAccessIssue() || !!s.busy || !s.connected ||
-    !s.session || (s.inGarage ?? s.tyreRules?.inGarage) !== true || !s.tyreRules || !!issue;
-}
-
-function tyrePlacementIssue(s) {
-  if (!lapElement('freshOnPlace').checked) return '';
-  if ((s.inGarage ?? s.tyreRules?.inGarage) !== true)
-    return 'Return to the garage or turn off Apply tyres to teleport with your current tyres.';
-  return !s.tyreRules ? s.tyreRulesError || 'Tyre preparation is unavailable.' : tyreDraftIssue();
+  lapElement('freshOnPlace').disabled = placementSubmitting || !s.tyresPending && (
+    !!practiceAccessIssue() || !!s.busy || !s.connected || !s.session ||
+    (s.inGarage ?? s.tyreRules?.inGarage) !== true || !s.tyreRules || !!issue);
 }
 
 function eligibleQuick(c, s = destinationState) {
@@ -621,15 +745,15 @@ function renderLapRail(reset = false) {
   if (reset || (previewLap && !laps.some(lap => lap.Id === previewLap.Id))) chooseRecordedLap(null);
   const best = laps.reduce((fastest,lap) => !fastest || lap.Duration < fastest.Duration ? lap : fastest, null);
   const scroll = reset ? 0 : rail.scrollLeft, focused = document.activeElement?.dataset.lap;
-  rail.innerHTML = laps.map(lap => '<button class="button lap-chip' + (lap === best ? ' best-lap' : '') + '" data-lap="' + esc(lap.Id) + '" aria-pressed="' + (previewLap?.Id === lap.Id) + '" aria-label="Lap ' + lap.Number + (lap === best ? ', Best' : '') + '"' + (destinationState.busy ? ' disabled' : '') + '>' + lap.Number + (lap === best ? ' <small>Best</small>' : '') + '</button>').join('');
-  picker.disabled = !groups.size || !!destinationState.busy;
+  rail.innerHTML = laps.map(lap => '<button class="button lap-chip' + (lap === best ? ' best-lap' : '') + '" data-lap="' + esc(lap.Id) + '" aria-pressed="' + (previewLap?.Id === lap.Id) + '" aria-label="Lap ' + lap.Number + (lap === best ? ', Best' : '') + '"' + (destinationLocked(destinationState) ? ' disabled' : '') + '>' + lap.Number + (lap === best ? ' <small>Best</small>' : '') + '</button>').join('');
+  picker.disabled = !groups.size || destinationLocked(destinationState);
   rail.tabIndex = laps.length ? 0 : -1;
   rail.scrollLeft = scroll;
   [...rail.children].find(button => button.dataset.lap === focused)?.focus({preventScroll:true});
 }
 
 async function chooseRecordedLap(id) {
-  if (id !== null && (destinationState.busy || placementSubmitting)) return;
+  if (id !== null && (destinationLocked(destinationState) || placementSubmitting)) return;
   const request = ++lapRequest;
   previewLap = recordedLaps.find(lap => lap.Id === id) || null;
   lapPoints = []; selectedLapPoint = null;
@@ -649,7 +773,7 @@ async function chooseRecordedLap(id) {
 }
 
 function updateLapGuards() {
-  const busy = !!destinationState.busy, disabled = !lapPoints.length || busy;
+  const busy = destinationLocked(destinationState), disabled = !lapPoints.length || busy;
   lapElement('timelineScrub').disabled = lapElement('lapElapsed').disabled = disabled;
   lapElement('timelineSession').disabled = !recordedLaps.length || busy;
   for (const button of document.querySelectorAll('[data-nudge]')) button.disabled = disabled;
@@ -679,7 +803,7 @@ function parseLapElapsed(input) {
 }
 
 function selectElapsed(seconds, scrubbing = false) {
-  if (!previewLap || !lapPoints.length || destinationState.busy || placementSubmitting) return;
+  if (!previewLap || !lapPoints.length || destinationLocked(destinationState) || placementSubmitting) return;
   const rounded = Math.round(previewLap.Duration * 1000) / 1000;
   if (!Number.isFinite(seconds) || seconds < 0 || (seconds > previewLap.Duration && seconds !== rounded)) {
     lapElement('timelineSelection').textContent = 'Enter an elapsed time from 0:00 to ' + lapTime(previewLap.Duration) + '.';
@@ -691,7 +815,7 @@ function selectElapsed(seconds, scrubbing = false) {
 }
 
 function selectLapPoint(point, scrubbing = false) {
-  if (!point || !previewLap || destinationState.busy || placementSubmitting) return;
+  if (!point || !previewLap || destinationLocked(destinationState) || placementSubmitting) return;
   const lap = previewLap;
   lapElement('lapElapsed').removeAttribute('aria-invalid');
   lapElement('timelineSelection').textContent = '';

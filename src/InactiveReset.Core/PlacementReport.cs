@@ -143,7 +143,7 @@ public static class PlacementReport
     /// without being read as a defect. The threshold is not a tolerance on the
     /// mechanism, which repeats to ~1.5 mm.
     /// </summary>
-    private const float GoodHorizontalErrorMetres = 0.05f;
+    internal const float GoodHorizontalErrorMetres = 0.05f;
 
     /// <summary>
     /// Build the report lines.

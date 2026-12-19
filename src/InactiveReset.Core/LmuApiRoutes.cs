@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -35,7 +34,6 @@ internal sealed class LmuApiRoutes
         new("/rest/options/{type}", "updateSetting$2", "postJson", "{optionEntry:key2,value:newValue}", ["valueType.toLowerCase()"]),
         new("/rest/garage/SetCurrentVehicle", "postCar", "postText", "JSON.stringify(body2)"),
         new("/rest/sessions/Championship/getGrid", "getGrid", "postJsonAndGetJson", "saveJson"),
-        new("/rest/sessions/SessionPresets/getDefaultPresetForTrack", "getDefaultPresetForTrack", "postJson", "sceneDesc?{trackName:sceneDesc}:null"),
         new("/rest/garage/refreshsetups", "refreshSetups", "postJson", "null"),
         new("/rest/sessions/SessionPresets/requestPreset", "requestPreset", "postJson", "null"),
         new("/rest/sessions/SessionPresets/applyPreset", "applyPreset", "postJson", "preset"),
@@ -52,14 +50,11 @@ internal sealed class LmuApiRoutes
     { _routes = routes; Port = port; SourceSha256 = digest; }
     internal static LmuApiRoutes Known() => new(Specs.ToDictionary(s => s.Logical, s => s.Logical), 6397, "test");
 
-    internal static LmuApiRoutes LoadInstalled(string dataDirectory)
+    internal static string InstallRoot(string dataDirectory, GameRunState game)
     {
         // EAC denies module inspection; REST discovery needs only the installed UI and settings files.
-        if (GameLauncher.Running().Protected) return Load(GameLauncher.Locate(dataDirectory).Root);
-        using var process = Process.GetProcessesByName(GameSession.ProcessName).FirstOrDefault();
-        var root = process is null ? GameLauncher.Locate(dataDirectory).Root
-            : Path.GetDirectoryName(RecordingProcessPath.Read(process.Id)) ?? throw Refuse("cannot identify the running install");
-        return Load(root);
+        if (game.Protected || game.ProcessId is not int pid) return GameLauncher.Locate(dataDirectory).Root;
+        return Path.GetDirectoryName(RecordingProcessPath.Read(pid)) ?? throw Refuse("cannot identify the running install");
     }
 
     internal static LmuApiRoutes Load(string root)
@@ -81,12 +76,23 @@ internal sealed class LmuApiRoutes
                 if (modules.Length != 1) throw Refuse("the imported menu module is missing or ambiguous");
                 sharedSource = ReadBundle(modules[0]);
             }
+            return Parse(source, ReadPort(root), sharedSource);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or System.Text.Json.JsonException or InvalidOperationException or DecoderFallbackException)
+        { throw Refuse(ex.Message); }
+    }
+
+    internal static int ReadPort(string root)
+    {
+        try
+        {
             var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "UserData", "player", "Settings.JSON"))) as JsonObject
                 ?? throw Refuse("WebUI settings must be an object");
             var ports = settings.SelectMany(p => p.Value is JsonObject section ? section : new JsonObject())
                 .Where(p => p.Key == "WebUI port").Select(p => p.Value!.GetValue<int>()).ToArray();
             if (ports.Length != 1 || ports[0] is < 1025 or > 65535) throw Refuse("the WebUI port is missing or invalid");
-            return Parse(source, ports[0], sharedSource);
+            return ports[0];
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or System.Text.Json.JsonException or InvalidOperationException or DecoderFallbackException)

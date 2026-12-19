@@ -77,7 +77,7 @@ public static class RollingMotion
         if (!v.IsFinite)
             return "Invalid recorded velocity. Save a new checkpoint.";
         if (MotionCapture.SpeedKmh(v) < 0.5)
-            return "Recorded speed is below 0.5 km/h. Save while moving in a forward gear.";
+            return "Recorded speed is below 0.5 km/h.";
         if (gear is < -1 or > 8)
             return "Captured gear is outside the supported range.";
         // SDK forward velocity is negative. The engine rejects a gear coupled against wheel travel.
@@ -150,7 +150,7 @@ public static class RollingMotion
             if (now - start >= 3_000 && stableSince is { } stable && now - stable >= 500) return;
             wait();
         }
-        throw new GateException("Speed was not restored: driving control, neutral and released pedals did not stay ready after placement.");
+        throw new GateException("Speed was not restored: driving control, neutral and pedal telemetry did not stay ready after placement.");
     }
 
     public static void WaitForGarageHandoff(GameSession game, Checkpoint checkpoint, string offsets,
@@ -162,7 +162,7 @@ public static class RollingMotion
         var slot = live.ResolveSlotIndex();
         var timer = Stopwatch.StartNew();
         string? blocker = null;
-        progress("Waiting for driving control and released brakes after Drive; keep neutral and pedals released.");
+        progress("Waiting for driving control after Drive; keep neutral and the clutch released.");
         try
         {
             WaitForHandoff(() =>
@@ -172,7 +172,7 @@ public static class RollingMotion
                 RequireIdentity(checkpoint, sample);
                 if (live.ReadControlOwner(slot) != 0 || sample.Gear != 0 || !DriverReady(menu.GameStateAsync(cancellation).GetAwaiter().GetResult()))
                     return false;
-                try { WheelRotationPlan.RequirePedalsReleased(wheels.Read()); return true; }
+                try { WheelRotationPlan.RequirePedalsReady(wheels.Read(), allowDriverInput: true); return true; }
                 catch (GateException ex) { blocker = ex.Message; return false; }
             }, () => timer.ElapsedMilliseconds, () => Thread.Sleep(50), cancellation);
         }

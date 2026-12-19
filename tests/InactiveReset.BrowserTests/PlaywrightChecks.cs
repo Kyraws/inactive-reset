@@ -198,6 +198,15 @@ internal static class PlaywrightChecks
                 await route.FulfillAsync(new() { Response = response, Json = catalog });
             });
             var lapCount = 16;
+            const string previewUrl = "**/api/tyres/preview";
+            await page.RouteAsync(previewUrl, route => route.FulfillAsync(new()
+            {
+                Json = new { live = new {
+                    tyres = new { frontLeft = new { wearRaw = .9, carcassCelsius = 82, brakeCelsius = 360 } },
+                    nominalMm = new[] { 4.0 },
+                    damage = new[] { new { percent = 20, loss = Enumerable.Range(0,72).Select(i => i == 12 ? .72 : 0).ToArray() } }
+                } }
+            }));
             await page.RouteAsync(stateUrl, route => route.FulfillAsync(new()
             {
                 Json = new { connected = true, rollingStartSupported = true, session = new { track = "Test track", vehicle = "Test car" } }
@@ -244,7 +253,7 @@ internal static class PlaywrightChecks
 
                 await page.Keyboard.PressAsync("Escape");
                 await page.Locator(".workspace-nav [data-page=practice]").ClickAsync();
-                await Expect(page.GetByRole(AriaRole.Checkbox, new() { Name = "Apply tyres" })).ToBeDisabledAsync();
+                await Expect(page.Locator("#modeCaptured")).ToBeCheckedAsync();
                 var laps = page.GetByRole(AriaRole.Group, new() { Name = "Complete laps" });
                 await Expect(laps.GetByRole(AriaRole.Button)).ToHaveCountAsync(lapCount);
                 if (!await page.EvaluateAsync<bool>("""
@@ -273,11 +282,54 @@ internal static class PlaywrightChecks
                 await Expect(lap).ToBeFocusedAsync();
                 if (await laps.EvaluateAsync<int>("el => el.scrollLeft") != offset || offset == 0)
                     throw new Exception("Lap rail lost its horizontal position on refresh.");
+                await page.Locator("#modeCustom").CheckAsync();
+                await page.Locator("#practiceTyresView").ClickAsync();
+                await Expect(page.Locator("#flatSpotFL")).ToHaveValueAsync("0");
+                await page.Locator("#tyreConditionFL").FillAsync("87");
+                await page.Locator("#tyreTemperatureFR").FillAsync("72");
+                await page.Locator("#brakeTemperature").FillAsync("310");
+                await page.EvaluateAsync("() => preferencesWrites");
+                await page.ReloadAsync();
+                await page.Locator(".workspace-nav [data-page=practice]").ClickAsync();
+                await Expect(page.Locator("#modeCustom")).ToBeCheckedAsync();
+                await page.Locator("#practiceTyresView").ClickAsync();
+                await page.Locator("#flatSpotFL").FillAsync("25");
+                await Expect(page.Locator("#tyreSummary")).ToContainTextAsync("25% flat spot");
+                await page.Locator("[data-wheel-mode=live]").First.ClickAsync();
+                await Expect(page.Locator("#wearMapFL span")).ToHaveTextAsync("0.72 mm");
+                await Expect(page.Locator("#spotValueFL")).ToContainTextAsync("20%");
+                await Expect(page.Locator("#tyreConditionFL")).ToHaveValueAsync("90");
+                await Expect(page.Locator("[data-wheel-mode=captured]").First).ToBeDisabledAsync();
+                await Expect(page.Locator("[data-wheel-mode=custom]").Nth(1)).ToHaveAttributeAsync("aria-pressed", "true");
+                await page.Locator("[data-wheel-mode=custom]").First.ClickAsync();
+                await Expect(page.Locator("#flatSpotFL")).ToHaveValueAsync("25");
+                await Expect(page.Locator("#wearMapFL span")).ToHaveTextAsync("0.63 mm");
+                if (!await page.EvaluateAsync<bool>("() => [...document.querySelectorAll('#tyreSetup .tyre-wheel')].every(c => c.scrollWidth <= c.clientWidth + 1)")) throw new Exception("Wheel controls overflow");
+                await Expect(page.Locator("#tyreConditionFL")).ToHaveValueAsync("87");
+                await Expect(page.Locator("#tyreTemperatureFR")).ToHaveValueAsync("72");
+                await Expect(page.Locator("#brakeTemperature")).ToHaveValueAsync("310");
+                await page.Locator("#brakeTemperature").FillAsync("420");
+                await page.Locator("#tyreSetup input[aria-label='Front left Brake °C']").FillAsync("380");
+                await Expect(page.Locator("#tyreBrakeFL")).ToHaveValueAsync("380");
+                await Expect(page.Locator("#tyreBrakeFR")).ToHaveValueAsync("420");
+                await Expect(page.Locator("#brakeTemperatureValue")).ToHaveTextAsync("Mixed");
+                await page.Mouse.ClickAsync(3, 3);
+                await Expect(page.Locator("#practiceTyres")).ToBeHiddenAsync();
+                await page.Locator("#practiceTyresView").ClickAsync();
+                await Expect(page.Locator("#brakeTemperature")).ToHaveValueAsync("310");
+                await Expect(page.Locator("#flatSpotFL")).ToHaveValueAsync("0");
+                await Expect(page.Locator("#tyreBrakeFL")).ToHaveValueAsync("310");
+                await page.Keyboard.PressAsync("Escape");
+                await page.Locator("#modeLive").CheckAsync();
+                await Expect(page.Locator("#tyreSummary")).ToContainTextAsync("Keep current");
+                await Expect(page.Locator("#modeCaptured")).ToBeDisabledAsync();
+                await page.EvaluateAsync("() => preferencesWrites");
                 return "Car and livery wheel scrolling, native horizontal and keyboard scrolling on the lap rail, and focus and offset on rerender";
             }
             finally
             {
                 await page.UnrouteAsync(catalogUrl);
+                await page.UnrouteAsync(previewUrl);
                 await page.UnrouteAsync(lapsUrl);
                 await page.UnrouteAsync(stateUrl);
                 await page.SetViewportSizeAsync(1320, 900);
@@ -304,7 +356,7 @@ internal static class PlaywrightChecks
             await page.GetByRole(AriaRole.Navigation, new() { Name = "Workspace" })
                 .GetByRole(AriaRole.Button, new() { Name = "Practice Teleport" }).ClickAsync();
             await Expect(page.Locator("#placeHint")).ToContainTextAsync("EAC on");
-            foreach (var id in new[] { "placeBtn", "standingBtn", "tyreResetBtn" })
+            foreach (var id in new[] { "placeBtn", "freshOnPlace" })
                 await Expect(page.Locator("#" + id)).ToBeDisabledAsync();
             host.Protected = false;
             await page.ReloadAsync();
@@ -363,6 +415,16 @@ internal static class PlaywrightChecks
             await duration.PressAsync("Tab");
             await timing.GetByRole(AriaRole.Button, new() { Name = "Done" }).ClickAsync();
             await Expect(start).ToBeDisabledAsync();
+            await page.GetByRole(AriaRole.Button, new() { Name = "Session & time" }).ClickAsync();
+            await Expect(duration).ToHaveValueAsync("61");
+            await duration.FillAsync("72");
+            await duration.PressAsync("Tab");
+            await page.Mouse.ClickAsync(3, 3);
+            await Expect(timing).ToBeHiddenAsync();
+            await page.GetByRole(AriaRole.Button, new() { Name = "Session & time" }).ClickAsync();
+            await Expect(duration).ToHaveValueAsync("61");
+            await duration.PressAsync("Escape");
+            await Expect(timing).ToBeHiddenAsync();
             if (host.Menu.Writes != 0) throw new Exception("Editing the draft changed the LMU menu.");
             await page.GetByRole(AriaRole.Button, new() { Name = "Apply session" }).ClickAsync();
             await Expect(page.Locator("#builderStatus")).ToContainTextAsync("Session applied");

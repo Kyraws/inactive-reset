@@ -23,6 +23,8 @@ public sealed partial class ProcessMemory : IDisposable
     private const uint PROCESS_VM_READ = 0x0010;
     private const uint PROCESS_VM_WRITE = 0x0020;
     private const uint PROCESS_VM_OPERATION = 0x0008;
+    private const uint SYNCHRONIZE = 0x00100000;
+    private const uint WAIT_TIMEOUT = 258;
 
     private const uint MEM_COMMIT = 0x1000;
     private const uint PAGE_GUARD = 0x100;
@@ -34,6 +36,9 @@ public sealed partial class ProcessMemory : IDisposable
 
     public int ProcessId { get; }
     public bool CanWrite { get; }
+
+    // Test the exact write handle, even if Windows has already recycled the PID.
+    internal bool WriteProcessRunning => CanWrite && _handle != 0 && WaitForSingleObject(_handle, 0) == WAIT_TIMEOUT;
 
     private ProcessMemory(nint handle, int processId, bool canWrite)
     {
@@ -75,7 +80,7 @@ public sealed partial class ProcessMemory : IDisposable
         var access = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
         if (write)
         {
-            access |= PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
+            access |= PROCESS_VM_WRITE | PROCESS_VM_OPERATION | SYNCHRONIZE;
         }
 
         var handle = OpenProcess(access, false, processId);
@@ -295,6 +300,9 @@ public sealed partial class ProcessMemory : IDisposable
         public uint Type;
         public uint Alignment2;
     }
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint WaitForSingleObject(nint handle, uint milliseconds);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nint OpenProcess(uint access,

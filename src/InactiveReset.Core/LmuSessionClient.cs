@@ -7,6 +7,14 @@ namespace InactiveReset.Core;
 /// <summary>LMU's local menu API. Session changes use the same calls as the installed menu.</summary>
 public sealed class LmuSessionClient
 {
+    // LMU ignores arrow requests for these floating-point Race Conditions.
+    private static readonly Dictionary<string, (string Field, double Min, double Max, double Step)> RaceConditions = new()
+    {
+        ["SESSSET_adjust_frozen"] = ("Adjust Frozen Order", 0, 2, 0.1),
+        ["SESSSET_unsportsmanlike"] = ("Unsportsmanlike Sensitivity", 0.1, 10, 0.1),
+        ["SESSSET_safetycar_thresh"] = ("Safety Car Thresh", 0.01, 100000, 0.01),
+        ["SESSSET_race_timer"] = ("Race Timer", 0, int.MaxValue, 1)
+    };
     private static readonly string[] NumericSettings = ["SESSSET_AI_Strength", "SESSSET_Damage_Multi", "SESSSET_Num_Opponents", "SESSSET_Practice_Length", "SESSSET_Qualify_Length", "SESSSET_WarmUp_Length", "SESSSET_Race_Laps", "SESSSET_race_time", "SESSSET_cuts_allowed", "SESSSET_tires_available_in_garage", "SESSSET_recon_pit_closed", "SESSSET_recon_pit_open"];
     private static readonly Dictionary<string, string> StartingTimes = new()
     {
@@ -20,15 +28,49 @@ public sealed class LmuSessionClient
     };
     private readonly HttpClient _http;
     private readonly Func<LmuApiRoutes> _routes;
+    private readonly string? _installedData;
 
     public LmuSessionClient(HttpClient? http = null, string? dataDirectory = null)
     {
         _http = http ?? LocalHttp;
-        _routes = http is null ? () => LmuApiRoutes.LoadInstalled(dataDirectory ?? "data") : LmuApiRoutes.Known;
+        if (http is null) _installedData = dataDirectory ?? "data";
+        _routes = _installedData is null ? LmuApiRoutes.Known :
+            () => LmuApiRoutes.Load(LmuApiRoutes.InstallRoot(_installedData, GameLauncher.Running()));
     }
 
     internal LmuSessionClient(HttpClient http, Func<LmuApiRoutes> routes)
     { _http = http; _routes = routes; }
+
+    private FileStream? OpenMenu(out LmuSessionClient menu)
+    {
+        menu = this;
+        if (_installedData is null) return null;
+        var game = GameLauncher.Running();
+        if (!game.Running) throw new GateException("Open LMU before changing the session.");
+        var root = LmuApiRoutes.InstallRoot(_installedData, game);
+        var bundle = File.OpenRead(Path.Combine(root, "Bin", "UI.zip"));
+        try
+        {
+            menu = WithBundle(root, bundle, () => GameLauncher.Running() == game);
+            return bundle;
+        }
+        catch { bundle.Dispose(); throw; }
+    }
+
+    internal LmuSessionClient ForReset(string root, FileStream bundle, Func<bool> running) =>
+        WithBundle(root, bundle, running);
+
+    private LmuSessionClient WithBundle(string root, FileStream bundle, Func<bool> running)
+    {
+        // The caller holds UI.zip open read-only for this operation. Never cache game state.
+        var routes = LmuApiRoutes.Load(root);
+        return new(_http, () =>
+        {
+            if (!bundle.CanRead || !running() || LmuApiRoutes.ReadPort(root) != routes.Port)
+                throw new GateException("LMU process or menu endpoint changed during the operation.");
+            return routes;
+        });
+    }
 
     public async Task<JsonObject> NavigationAsync(CancellationToken cancellation = default, bool retryOnTimeout = false) =>
         Object(await RequestAsync(HttpMethod.Get, "/navigation/state", cancellation: cancellation, retryNavigationTimeout: retryOnTimeout));
@@ -112,6 +154,13 @@ public sealed class LmuSessionClient
         var requests = new[] { "/rest/garage/UIScreen/SessionSetup", "/rest/sessions", "/rest/sessions/amount", "/rest/sessions/weather", "/rest/options/settings" };
         var results = await Task.WhenAll(requests.Select(path => RequestAsync(HttpMethod.Get, path, cancellation: cancellation, readRoutes: routes)));
         var settings = Object(results[1]);
+        foreach (var (key, rule) in RaceConditions)
+            if (settings[key] is JsonObject entry)
+            {
+                entry["minValue"] = rule.Min;
+                entry["maxValue"] = rule.Max;
+                entry["stepValue"] = rule.Step;
+            }
         var options = Object(results[4]);
         foreach (var (settingKey, optionKey) in new[] { ("SESSSET_AI_Strength", "GAMEOPT_ai_driverstrength"), ("SESSSET_Damage_Multi", "GAMEOPT_damagemultiplier") })
         {
@@ -131,20 +180,44 @@ public sealed class LmuSessionClient
 
     public async Task<JsonObject> CatalogAsync(CancellationToken cancellation = default)
     {
-        var carsTask = RequestAsync(HttpMethod.Get, "/rest/sessions/getAllVehicles", cancellation: cancellation);
-        var tracksTask = RequestAsync(HttpMethod.Get, "/rest/race/track", cancellation: cancellation);
+        var routes = _routes();
+        var carsTask = RequestAsync(HttpMethod.Get, "/rest/sessions/getAllVehicles", cancellation: cancellation, readRoutes: routes);
+        var tracksTask = RequestAsync(HttpMethod.Get, "/rest/race/track", cancellation: cancellation, readRoutes: routes);
         await Task.WhenAll(carsTask, tracksTask);
         return new JsonObject { ["cars"] = await carsTask, ["tracks"] = await tracksTask };
     }
 
     public async Task<JsonObject> ChangeAsync(JsonObject body, CancellationToken cancellation = default)
     {
+        using var bundle = OpenMenu(out var menu);
+        return await menu.ApplyChangeAsync(body, cancellation);
+    }
+
+    private async Task<JsonObject> ApplyChangeAsync(JsonObject body, CancellationToken cancellation)
+    {
         await RequireMenuAsync(cancellation);
         string? absoluteKey = null;
-        var absoluteValue = 0;
+        double absoluteValue = 0;
         var timedRace = false;
         switch (Text(body, "action"))
         {
+            case "racePercent":
+            {
+                var mode = Integer(body, "mode", -2, 0);
+                if (body["value"] is not JsonValue raw || !raw.TryGetValue<double>(out var fraction) ||
+                    !double.IsFinite(fraction) || fraction is < 0.001 or > 2)
+                    throw new GateException("Race length must be between 0.1% and 200%.");
+                var preset = await PresetAsync(cancellation);
+                if (preset["Player"]?["Game Options"] is not JsonObject options ||
+                    options["Race Finish Criteria"]?.GetValue<int>() != mode || !options.ContainsKey("Race Length"))
+                    throw new GateException("LMU's percentage race mode changed. Refresh before applying.");
+                options["Race Length"] = fraction;
+                await RequireMenuAsync(cancellation);
+                await PostAsync("/rest/sessions/SessionPresets/applyPreset", preset, cancellation);
+                absoluteKey = mode == -2 ? "SESSSET_Race_Laps" : "SESSSET_race_time";
+                absoluteValue = (float)fraction;
+                break;
+            }
             case "raceMinutes":
             {
                 const int timed = 2;
@@ -167,12 +240,31 @@ public sealed class LmuSessionClient
             case "sessionValue":
             {
                 var key = Text(body, "key");
+                if (RaceConditions.TryGetValue(key, out var rule))
+                {
+                    if (body["value"] is not JsonValue raw || !raw.TryGetValue<double>(out var target) ||
+                        !double.IsFinite(target) || target < rule.Min || target > rule.Max ||
+                        Math.Abs(target / rule.Step - Math.Round(target / rule.Step)) > 0.00001)
+                        throw new GateException($"Invalid value for {rule.Field}.");
+                    var preset = await PresetAsync(cancellation);
+                    if (preset["Player"]?["Race Conditions"] is not JsonObject fields || !fields.ContainsKey(rule.Field))
+                        throw new GateException($"LMU does not expose {rule.Field}.");
+                    fields[rule.Field] = target;
+                    await RequireMenuAsync(cancellation);
+                    await PostAsync("/rest/sessions/SessionPresets/applyPreset", preset, cancellation);
+                    absoluteKey = key;
+                    absoluteValue = key == "SESSSET_race_timer" ? target : (float)target;
+                    break;
+                }
                 var clock = StartingTimes.TryGetValue(key, out var field);
                 if (!clock && !NumericSettings.Contains(key)) throw new GateException("This setting does not support direct entry.");
                 var value = Integer(body, "value", clock ? -3 : 0, clock ? 1439 : 10000);
                 var settings = Object(await RequestAsync(HttpMethod.Get, "/rest/sessions", cancellation: cancellation));
                 if (settings[key]?["currentValue"]?.GetValue<double>() is not { } before || !double.IsFinite(before) || before != Math.Truncate(before) || before < -3 || before > 10000)
                     throw new GateException("This session setting is not available in LMU.");
+                var minimum = key switch { "SESSSET_AI_Strength" => 75, "SESSSET_tires_available_in_garage" => 4, _ => 0 };
+                if (!clock && (value < minimum || settings[key]?["numStepsTotal"]?.GetValue<int>() is int count && value - minimum > count))
+                    throw new GateException("Value outside LMU's available range.");
                 absoluteKey = key; absoluteValue = value;
                 if (value == before) break;
                 if (clock)
@@ -216,7 +308,18 @@ public sealed class LmuSessionClient
                 var weather = await RequestAsync(HttpMethod.Get, "/rest/sessions/weather", cancellation: cancellation);
                 if (weather?[session]?[node] is not JsonObject values || !values.ContainsKey(key))
                     throw new GateException("This weather control is not available in LMU.");
-                await PostAsync($"/rest/sessions/weather/{session}/{node}/{key}", JsonValue.Create(Integer(body, "steps", -100, 100)), cancellation);
+                var (min, max) = key switch
+                {
+                    "WNV_TEMPERATURE" => (5, 40), "WNV_WINDSPEED" => (0, 200),
+                    "WNV_SKY" => (0, 10), "WNV_WINDDIRECTION" => (0, 7),
+                    "WNV_RAIN_CHANCE" or "WNV_HUMIDITY" => (0, 100),
+                    _ => throw new GateException("Unknown weather option.")
+                };
+                var delta = Integer(body, "steps", -200, 200);
+                if (values[key]?["currentValue"]?.GetValue<double>() is not double current ||
+                    current + delta < min || current + delta > max)
+                    throw new GateException("Weather value outside LMU's available range.");
+                await PostAsync($"/rest/sessions/weather/{session}/{node}/{key}", JsonValue.Create(delta), cancellation);
                 break;
             }
             case "weatherPreset":
@@ -303,14 +406,6 @@ public sealed class LmuSessionClient
                 await PostAsync("/rest/sessions/SessionPresets/applyPreset", preset, cancellation);
                 break;
             }
-            case "trackDefaults":
-            {
-                var selection = Object(await RequestAsync(HttpMethod.Get, "/rest/garage/UIScreen/SessionSetup", cancellation: cancellation));
-                var name = selection["trackInfo"]?["sceneDesc"]?.GetValue<string>() ?? throw new GateException("Choose a track first.");
-                var preset = Object(await PostAsync("/rest/sessions/SessionPresets/getDefaultPresetForTrack", new JsonObject { ["trackName"] = name }, cancellation));
-                await PostAsync("/rest/sessions/SessionPresets/applyPreset", preset, cancellation);
-                break;
-            }
             default: throw new GateException("Unknown session action.");
         }
         var updatedSetup = await SetupAsync(cancellation);
@@ -322,6 +417,12 @@ public sealed class LmuSessionClient
     }
 
     public async Task ReturnToMenuAsync(CancellationToken cancellation = default)
+    {
+        using var bundle = OpenMenu(out var menu);
+        await menu.ReturnToMenuCoreAsync(cancellation);
+    }
+
+    private async Task ReturnToMenuCoreAsync(CancellationToken cancellation)
     {
         var nav = Object((await NavigationAsync(cancellation))["state"]);
         if (nav["settingMode"]?.GetValue<string>() != "SETTING_GRANDPRIX")
@@ -343,6 +444,12 @@ public sealed class LmuSessionClient
 
     public async Task StartAsync(Action<string> progress, CancellationToken cancellation = default,
         JsonObject? expectedSetup = null)
+    {
+        using var bundle = OpenMenu(out var menu);
+        await menu.StartCoreAsync(progress, cancellation, expectedSetup);
+    }
+
+    private async Task StartCoreAsync(Action<string> progress, CancellationToken cancellation, JsonObject? expectedSetup)
     {
         await RequireMenuAsync(cancellation);
         var setup = await SetupAsync(cancellation);

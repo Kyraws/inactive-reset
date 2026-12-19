@@ -32,6 +32,16 @@ public sealed class LmuSessionClientTests
         Assert.Equal(new[] { 30, 5 }, game.Requests.Where(r => r.Path == "/rest/sessions/settings").Select(r => Parse(r.Body)["value"]!.GetValue<int>()));
     }
 
+    [Fact]
+    public async Task PercentageRaceUsesFractionAndRequiresTheSameMode()
+    {
+        using var game = new MenuGame { ConditionsPreset = Parse("""{"Player":{"Game Options":{"Race Finish Criteria":-1,"Race Length":0.25,"Race Time":60}}}""") };
+        var result = await game.Client.ChangeAsync(Parse("""{"action":"racePercent","mode":-1,"value":0.35}"""));
+        Assert.Equal(0.35, result["settings"]!["SESSSET_race_time"]!["currentValue"]!.GetValue<double>(), 5);
+        await Assert.ThrowsAsync<GateException>(() => game.Client.ChangeAsync(Parse("""{"action":"racePercent","mode":-2,"value":0.4}""")));
+        Assert.Single(game.Requests, r => r.Path.EndsWith("/applyPreset"));
+    }
+
     [Theory]
     [InlineData(20)]
     [InlineData(10)]
@@ -74,6 +84,8 @@ public sealed class LmuSessionClientTests
     [Theory]
     [InlineData("SESSSET_flag_rules", 1)]
     [InlineData("SESSSET_Practice_Length", -1)]
+    [InlineData("SESSSET_Practice_Length", 1441)]
+    [InlineData("SESSSET_adjust_frozen", 3)]
     [InlineData("SESSSET_practice1_starting_time", -4)]
     [InlineData("SESSSET_practice1_starting_time", 1440)]
     public async Task InvalidDirectValuesDoNotWrite(string key, int value)
@@ -81,6 +93,17 @@ public sealed class LmuSessionClientTests
         using var game = new MenuGame();
         await Assert.ThrowsAsync<GateException>(() => game.Client.ChangeAsync(new JsonObject { ["action"] = "sessionValue", ["key"] = key, ["value"] = value }));
         Assert.DoesNotContain(game.Requests, r => r.Method == "POST");
+    }
+
+    [Fact]
+    public async Task DecimalRuleUsesPresetAndChecksReadback()
+    {
+        using var game = new MenuGame { ConditionsPreset = Parse("""{"Player":{"Race Conditions":{"Adjust Frozen Order":1}}}""") };
+        var edit = Parse("""{"action":"sessionValue","key":"SESSSET_adjust_frozen","value":1.1}""");
+        var result = await game.Client.ChangeAsync(edit);
+        Assert.Equal(1.1, result["settings"]!["SESSSET_adjust_frozen"]!["currentValue"]!.GetValue<double>(), 5);
+        game.RefuseConditions = true;
+        await Assert.ThrowsAsync<GateException>(() => game.Client.ChangeAsync(Parse("""{"action":"sessionValue","key":"SESSSET_adjust_frozen","value":1.2}""")));
     }
 
     [Fact]
@@ -277,6 +300,7 @@ public sealed class LmuSessionClientTests
         await game.Client.ChangeAsync(Parse("""{"action":"weather","session":"PRACTICE","node":"START","key":"WNV_TEMPERATURE","steps":-1}"""));
         Assert.Contains(game.Requests, r => r.Method == "POST" && r.Path == "/rest/sessions/weather/PRACTICE/START/WNV_TEMPERATURE" && r.Body == "-1");
         await Assert.ThrowsAsync<GateException>(() => game.Client.ChangeAsync(Parse("""{"action":"weather","session":"PRACTICE","node":"../invalid","key":"WNV_TEMPERATURE","steps":1}""")));
+        await Assert.ThrowsAsync<GateException>(() => game.Client.ChangeAsync(Parse("""{"action":"weather","session":"PRACTICE","node":"START","key":"WNV_TEMPERATURE","steps":21}""")));
         Assert.Single(game.Requests, r => r.Method == "POST");
     }
 
@@ -419,9 +443,11 @@ public sealed class LmuSessionClientTests
                     if (ConditionsPreset?["Player"]?["Game Options"] is JsonObject options && options["Race Time"] is { } duration)
                     {
                         var timed = options["Race Finish Criteria"]!.GetValue<int>() == 2;
-                        settings["SESSSET_Finish_Criteria"] = new JsonObject { ["currentValue"] = timed ? 2 : 5 };
-                        settings["SESSSET_race_time"] = new JsonObject { ["currentValue"] = timed ? duration.DeepClone() : JsonValue.Create(options["Race Length"]!.GetValue<double>() * 100) };
+                        settings["SESSSET_Finish_Criteria"] = new JsonObject { ["currentValue"] = options["Race Finish Criteria"]!.DeepClone() };
+                        settings["SESSSET_race_time"] = new JsonObject { ["currentValue"] = timed ? duration.DeepClone() : JsonValue.Create((double)(float)options["Race Length"]!.GetValue<double>()) };
                     }
+                    if (ConditionsPreset?["Player"]?["Race Conditions"]?["Adjust Frozen Order"] is { } frozen)
+                        settings["SESSSET_adjust_frozen"] = new JsonObject { ["currentValue"] = (double)(float)frozen.GetValue<double>() };
                     response = settings.ToJsonString(); break;
                 case "/rest/sessions/amount": response = new JsonObject { ["PRACTICE"] = Amount, ["QUALIFY"] = 0, ["WARMUP"] = 0, ["RACE"] = 0 }.ToJsonString(); break;
                 case "/rest/sessions/weather": response = """{"PRACTICE":{"START":{"WNV_TEMPERATURE":{"currentValue":20,"stringValue":"20 °"}}}}"""; break;

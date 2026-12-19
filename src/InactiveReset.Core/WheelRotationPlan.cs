@@ -52,19 +52,23 @@ public sealed class WheelRotationPlan
 
     public static void RequireReleased(WheelMotionTelemetry telemetry)
     {
-        RequirePedalsReleased(telemetry);
+        RequirePedalsReady(telemetry);
         if (telemetry.RotationRadiansPerSecond.Length != 4 ||
             telemetry.RotationRadiansPerSecond.Any(v => !double.IsFinite(v) || Math.Abs(v) > 0.2))
             throw new GateException("Stop all wheels before restoring speed.");
     }
 
-    internal static void RequirePedalsReleased(WheelMotionTelemetry telemetry)
+    internal static void RequirePedalsReady(WheelMotionTelemetry telemetry, bool allowDriverInput = false)
     {
         if (new[] { telemetry.Throttle, telemetry.Brake, telemetry.FilteredThrottle, telemetry.FilteredBrake }
-                .Any(v => !double.IsFinite(v) || v is < 0 or > 0.01))
-            throw new GateException(telemetry.Brake is >= 0 and <= 0.01 && telemetry.FilteredBrake is > 0.01 and <= 1
-                ? "LMU is still applying brakes despite released brake input. Automatic brake-hold release or another braking assist has not released."
-                : "Release throttle and brake before restoring speed.");
+                .Any(v => !double.IsFinite(v) || v is < 0 or > 1))
+            throw new GateException("Invalid pedal telemetry.");
+        if (telemetry.Brake <= 0.01 && telemetry.FilteredBrake > 0.01)
+            throw new GateException("LMU is still applying brakes despite released brake input. Automatic brake-hold release or another braking assist has not released.");
+        if (telemetry.Throttle <= 0.01 && telemetry.FilteredThrottle > 0.01)
+            throw new GateException("LMU is still applying throttle despite released throttle input.");
+        if (!allowDriverInput && (telemetry.Throttle > 0.01 || telemetry.Brake > 0.01))
+            throw new GateException("Release throttle and brake before restoring speed.");
     }
 
     public static WheelRotationPlan Prepare(GameSession session, int slot, BodyVelocityPlan bodies, Vec3 velocity)

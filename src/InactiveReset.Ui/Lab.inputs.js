@@ -5,7 +5,7 @@
   const prompt = document.getElementById('bindingPrompt');
   const clear = dialog.querySelector('[data-input=clear]');
   const bridge = window.chrome?.webview;
-  const names = {capture:'Quick capture',teleport:'Teleport with speed & gear',standing:'Standing teleport',next:'Next Saved Checkpoint',previous:'Previous Saved Checkpoint',nextQuick:'Next Quick Capture',previousQuick:'Previous Quick Capture',clearQuick:'Clear Quick Captures'};
+  const names = {capture:'Quick capture',teleport:'Teleport',standing:'Teleport standing once',next:'Next Saved Checkpoint',previous:'Previous Saved Checkpoint',nextQuick:'Next Quick Capture',previousQuick:'Previous Quick Capture',clearQuick:'Clear Quick Captures'};
   let current, assignment;
   function send(command, action, extra = {}) { bridge?.postMessage({type:'inputBindings',command,action,...extra}); }
   function keyName(code) {
@@ -44,7 +44,7 @@
       '<p class="input-assignment-status" role="status">' + esc(detail.error || detail.message || '') + '</p>' +
       '<div class="binding-columns" aria-hidden="true"><span>Action</span><span>Keyboard</span><span>Wheel</span></div>' + rows +
       '<div class="dialog-actions"><button class="button" data-input="defaults">Restore default bindings</button></div><p class="small-note">Connected button devices: ' + esc(detail.devices.map(d => d.name).join(', ') || 'None detected') + '.</p>';
-    document.getElementById('standingBtn').title = globalThis.practiceInputLabels.standing;
+    document.getElementById('placeBtn').title = globalThis.practiceInputLabels.teleport;
     if (assignment && detail.learningAction === assignment.action && detail.learningKind === assignment.kind.toLowerCase())
       assignment.started = true;
     else if (assignment && (assignment.started || detail.error))

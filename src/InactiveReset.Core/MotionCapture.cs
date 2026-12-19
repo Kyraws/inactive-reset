@@ -3,6 +3,10 @@ namespace InactiveReset.Core;
 /// <summary>Recorded SDK local velocity, in metres per second. No game writes.</summary>
 public static class MotionCapture
 {
+    // Allow five metres of position error and 10 m/s beyond the faster endpoint.
+    internal static double TravelBound(double elapsed, double startKmh, double endKmh) =>
+        5 + elapsed * (Math.Max(startKmh, endKmh) / 3.6 + 10);
+
     public static Vec3 Validate(Vec3 velocity) => velocity.IsFinite
         ? velocity : throw new CheckpointException("captured velocity contains a non-finite value");
 

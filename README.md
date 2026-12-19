@@ -13,8 +13,8 @@ Build local sessions or use official-event conditions for solo practice.
 > Anti-Cheat (EAC) off. Close Inactive Reset before racing online, and close LMU
 > completely before switching launch modes.
 >
-> During a teleport, release all pedals and keep the steering centred until
-> the operation finishes. If prompted in the garage, press **Drive** in LMU.
+> Keep the clutch released. Steering, throttle and brake can remain held.
+> If prompted in the garage, press **Drive** in LMU.
 
 ![Inactive Reset tour showing session setup, car selection, Practice Teleport, the checkpoint library, and official events](docs/media/workspace-tour.gif)
 
@@ -31,12 +31,13 @@ Build local sessions or use official-event conditions for solo practice.
    at LMU's single-player main menu, then select **Start session**. Press **Drive**
    in LMU once Practice loads.
 4. In **Practice Teleport**, use **Quick capture** to save your starting point.
-   Select the checkpoint and choose **Teleport standing** or, for an eligible
-   checkpoint, **Teleport with speed & gear**. Follow the in-app prompts.
+   Select the checkpoint and check the preview beside **Teleport**. Turn off
+   **Rolling start when available** for a standing start. Press **Teleport**.
 
 ## Features
 
 - **Checkpoint capture** saves quick or named starting points.
+- **[Tyres & brakes](docs/TYRES.md)** restores compatible distributed wear and heat by default. Choose Live to preserve the fitted set or Custom for individual overrides. LMU can retain changes in the garage.
 - **Practice Teleport** returns you to a checkpoint standing or with eligible speed and gear, from the garage or using the experimental on-track reset.
 - **Recorded-lap teleport** records driving telemetry in the background and lets you pick a frame to return to.
 - **Circuit maps and checkpoint library** let you preview and organise saved points, including offline with cached maps.

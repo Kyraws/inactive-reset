@@ -46,6 +46,28 @@ public sealed class TelemetryTimelineTests : IDisposable
     }
 
     [Fact]
+    public void TeleportBetweenCrossingsBreaksTheLapEvenWhenScoringHasNotUpdated()
+    {
+        static TimelineEntry Point(int sequence, float distance, float x)
+        {
+            var entry = Entry(sequence, sequence * .03);
+            var sample = entry.Sample!;
+            return entry with { Sample = sample with { LapDistance = distance,
+                Pose = sample.Pose with { Position = new(x, 2, 3) } } };
+        }
+
+        Part("a", Point(1, 4645, 0), Point(2, 0, 1), Point(3, 195, 2));
+        Part("b", Point(4, 195, 336), Point(5, 4649, 337), Point(6, 3, 338));
+        var timeline = new TelemetryTimeline(_directory);
+        Assert.Empty(timeline.ListLaps());
+        Assert.Equal(336f, timeline.Select("one", sequence: 4).Checkpoint.Pose.Position.X);
+
+        Part("c", Point(7, 4649, 339), Point(8, 2, 340));
+        var lap = Assert.Single(timeline.ListLaps());
+        Assert.Equal(6, timeline.LapPoints(lap.Id)[0].Sequence);
+    }
+
+    [Fact]
     public void CompletedLapAppearsAcrossRotatedPartsAndKeepsExactPoints()
     {
         static TimelineEntry Point(long sequence, double time, float distance)

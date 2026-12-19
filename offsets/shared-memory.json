@@ -70,6 +70,7 @@
     "mSuspForce": 16,
     "mTireLoad": 104,
     "mWheelYLocation": 188,
+    "mBrakeTemp": 24,
     "mTemperature": 128,
     "mWear": 152,
     "mRotation": 40,

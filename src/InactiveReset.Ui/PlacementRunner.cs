@@ -30,6 +30,9 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
     private Task? _running;
     private CancellationTokenSource? _placementCancellation;
     private bool _stopping;
+    private GameSession? _captureSession;
+    private bool _tyresPending;
+    private Action<GameSession, TyreResetPreparation>? _garagePlacement;
     private readonly LmuSessionClient _sessionMenu = new(dataDirectory: dataDirectory);
     private readonly Func<GameSession> _readAttachment = () => GameSession.Attach(offsetDirectory, forWriting: false);
     private readonly Func<GameRunState> _gameRunning = GameLauncher.Running;
@@ -86,11 +89,12 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
     {
         var state = new JsonObject();
         var protectedGame = _gameRunning().Protected;
+        GameSession? session = null;
 
         try
         {
             if (protectedGame) throw new GateException(EacToolsMessage);
-            using var session = _readAttachment();
+            session = _readAttachment();
             state["connected"] = true;
             state["pid"] = session.Process.Id;
             state["build"] = session.ExecutableSha256[..8];
@@ -198,6 +202,17 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
             }
         }
 
+        // Reuse the verified read-only handle so a Quick Capture samples at the key press.
+        lock (_gate)
+        {
+            _captureSession?.Dispose();
+            if (_stopping || state["connected"]?.GetValue<bool>() != true)
+            {
+                session?.Dispose();
+                session = null;
+            }
+            _captureSession = session;
+        }
         state["game"] = Game_();
         state["session"] = Session_();
         var checkpointErrors = new JsonArray();
@@ -210,6 +225,9 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
             state["phase"] = _phase.ToString();
             state["phaseMessage"] = _phaseMessage;
             state["busy"] = _running is { IsCompleted: false };
+            state["operationId"] = _running?.Id;
+            state["tyresPending"] = _tyresPending;
+            state["preparingTyres"] = _tyresPending || _garagePlacement is not null;
             state["log"] = new JsonArray(_log.TakeLast(40).Select(l => (JsonNode)l!).ToArray());
             state["outcome"] = _lastOutcome is null ? null : new JsonObject
             {
@@ -419,6 +437,7 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
                 ["vehicleCompatibilityKey"] = VehicleCatalog.CompatibilityKey(checkpoint.VehicleName),
                 ["lapDistance"] = checkpoint.LapDistance,
                 ["speedKmh"] = checkpoint.SpeedKmh,
+                ["hasWear"] = checkpoint.Wear is not null,
                 ["rollingEligible"] = rollingIssue is null,
                 ["rollingUnavailableReason"] = rollingIssue,
                 ["gear"] = checkpoint.Gear,
@@ -568,6 +587,36 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
         });
     }
 
+    public JsonObject TyrePreview(JsonObject body)
+    {
+        var source = body["recording"]?.GetValue<string>() is string segment
+            ? new TelemetryTimeline(dataDirectory).Select(segment, sequence: body["sequence"]?.GetValue<long>()
+                ?? throw new GateException("An exact sample sequence is required.")).Checkpoint
+            : body["checkpoint"]?.GetValue<string>() is { Length: > 0 } id ? Checkpoint.Require(Checkpoints, id) : null;
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var result = new JsonObject();
+        if (source?.Tyres is not null)
+            result["captured"] = JsonSerializer.SerializeToNode(new { tyres = source.Tyres, damage = source.Wear?.DamagePreview() }, options);
+        lock (_gate)
+        {
+            var game = _gameRunning();
+            if (_stopping || _running is { IsCompleted: false } || !game.Attachable ||
+                _captureSession is null || _captureSession.Process.Id != game.ProcessId) return result;
+            try
+            {
+                _sessionMenu.RequirePracticeAsync().GetAwaiter().GetResult();
+                using var reader = new SharedMemoryReader(SharedMemoryOffsets.Load(Path.Combine(offsetDirectory, "shared-memory.json")));
+                if (reader.Read() is { Details.Driving: true } frame)
+                    result["live"] = JsonSerializer.SerializeToNode(TyreWear.Preview(_captureSession, reader, frame), options);
+            }
+            catch (Exception ex) when (ex is GateException or MemoryAccessException or IOException or OffsetProfileException or StaleOffsetException)
+            {
+                result["liveError"] = ex.Message;
+            }
+        }
+        return result;
+    }
+
     public JsonObject Capture(JsonObject body)
     {
         lock (_gate)
@@ -592,7 +641,13 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
 
         var offsets = SharedMemoryOffsets.Load(Path.Combine(offsetDirectory, "shared-memory.json"));
         using var reader = new SharedMemoryReader(offsets);
-        var result = new CaptureService(reader).Capture(name);
+        var running = _gameRunning();
+        var game = running.Attachable && _captureSession?.Process.Id == running.ProcessId &&
+            navigation["state"]?["settingMode"]?.GetValue<string>() == "SETTING_GRANDPRIX" &&
+            navigation["state"]?["gameSession"]?.GetValue<string>()?.StartsWith("PRACTICE", StringComparison.Ordinal) == true
+            ? _captureSession : null;
+        var result = new CaptureService(reader).Capture(name, game, Log);
+        if (result.Checkpoint.Wear is null) Log("No stable fitted wear profile. Captured mode will keep live wear.");
 
         if (!result.Usable)
         {
@@ -619,6 +674,22 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
     {
         RequireMemoryAccess();
         var tyreOptions = ReadTyreOptions(body);
+        var heat = body["heat"]?.Deserialize<HeatOverrides>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        heat?.Validate();
+        var mode = body["tyreMode"]?.GetValue<string>() ?? (heat is null ? "captured" : "custom");
+        var condition = body["condition"]?.Deserialize<double[]>();
+        if (body["flatSpotsMm"] is not null) throw new GateException("Refresh the app to choose tyre-relative flat spots.");
+        var flatSpots = body["flatSpotPercent"]?.Deserialize<double[]>();
+        var wheelModes = body["wheelModes"]?.Deserialize<string[]>();
+        if (wheelModes is not null && (tyreOptions is not null || body["preparationId"] is not null))
+            throw new GateException("Cancel garage preparation before using per-wheel modes.");
+        if (flatSpots is not null && (tyreOptions is not null || body["preparationId"] is not null))
+            throw new GateException("Cancel garage preparation before applying flat spots.");
+        if (mode is not ("live" or "captured" or "custom") ||
+            condition is not null && (mode != "custom" || condition.Length != 4 || condition.Any(v => v is not (>= 0 and <= 100))))
+            throw new GateException("Invalid tyre mode or condition.");
+        if (mode == "live" && (tyreOptions is not null || body["preparationId"] is not null))
+            throw new GateException("Cancel garage preparation before using Live.");
         var restoreSpeed = body["restoreSpeed"]?.GetValue<bool>() ?? true;
         var directReset = body["directReset"]?.GetValue<bool>() ?? false;
         var recorded = body["recording"]?.GetValue<string>();
@@ -634,6 +705,18 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
         lock (_gate)
         {
             if (_stopping) return new JsonObject { ["error"] = "the app is closing" };
+            if (body["preparationId"] is JsonNode id)
+            {
+                if (!_tyresPending || _placementCancellation!.IsCancellationRequested || id.GetValue<int>() != _running?.Id || directReset || tyreOptions is not null)
+                    return new JsonObject { ["error"] = "Tyre preparation changed. Check Activity before teleporting." };
+                _tyresPending = false;
+                _phase = PlacementPhase.Gating;
+                _phaseMessage = "Checking the checkpoint with prepared tyres. Wait for Drive.";
+                var preparationToken = _placementCancellation.Token;
+                _garagePlacement = (session, tyres) => RunPlacement(name, null, restoreSpeed, false,
+                    preparationToken, selection: selection, garage: session, prepared: tyres, heat: heat, mode: mode, condition: condition);
+                return new JsonObject { ["ok"] = true };
+            }
             Task? cleanup = null;
             if (_running is { IsCompleted: false })
             {
@@ -652,7 +735,7 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
             _placementCancellation?.Dispose();
             _placementCancellation = new CancellationTokenSource();
             var token = _placementCancellation!.Token;
-            _running = Task.Run(() => RunPlacement(name, tyreOptions, restoreSpeed, directReset, token, cleanup, selection));
+            _running = Task.Run(() => RunPlacement(name, tyreOptions, restoreSpeed, directReset, token, cleanup, selection, heat: heat, mode: mode, condition: condition, flatSpots: flatSpots, wheelModes: wheelModes));
         }
         return new JsonObject { ["ok"] = true };
     }
@@ -696,13 +779,33 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
             var slot = reader.ResolveSlotIndex();
             cancellation.ThrowIfCancellationRequested();
             tyres.Stage();
-            OnProgress(new(PlacementPhase.Armed, "TYRES PREPARED - press Drive"));
-            var timer = System.Diagnostics.Stopwatch.StartNew();
-            while (reader.ReadControlOwner(slot) != 0)
+            lock (_gate)
             {
-                cancellation.ThrowIfCancellationRequested();
+                _tyresPending = true;
+                OnProgress(new(PlacementPhase.Armed, "Tyres prepared for one departure. Press Drive or choose a teleport first."));
+            }
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                Action<GameSession, TyreResetPreparation>? place;
+                lock (_gate)
+                {
+                    if (reader.ReadControlOwner(slot) == 0)
+                    {
+                        _tyresPending = false;
+                        if (_garagePlacement is not null) Log("Drive started before teleport was armed. Applying tyres only.");
+                        break;
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    if (timer.Elapsed.TotalSeconds > 120) throw new GateException("Timed out waiting for Drive. Prepare tyres again.");
+                    place = _garagePlacement;
+                }
                 tyres.CheckContext();
-                if (timer.Elapsed.TotalSeconds > 120) throw new GateException("timed out waiting for Drive; pending tyre records restored");
+                if (place is not null)
+                {
+                    place(session, tyres);
+                    return;
+                }
                 Thread.Sleep(20);
             }
             tyres.ObserveDrive();
@@ -716,6 +819,14 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
             OnProgress(new(PlacementPhase.Cancelled, "cancelled; pending tyre records restored where the garage session is unchanged"));
         }
         catch (Exception ex) { OnProgress(new(PlacementPhase.Failed, ex.Message)); }
+        finally
+        {
+            lock (_gate)
+            {
+                _tyresPending = false;
+                _garagePlacement = null;
+            }
+        }
     }
 
     public JsonObject CancelPlace()
@@ -729,32 +840,44 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
         lock (_gate)
         {
             _stopping = true;
+            _captureSession?.Dispose();
+            _captureSession = null;
             _placementCancellation?.Cancel();
             return _running ?? Task.CompletedTask;
         }
     }
 
-    private void RunPlacement(string name, TyreResetOptions? tyreOptions, bool restoreSpeed, bool directReset, CancellationToken cancellation, Task? cleanup = null, TimelineSelection? selection = null)
+    private void RunPlacement(string name, TyreResetOptions? tyreOptions, bool restoreSpeed, bool directReset, CancellationToken cancellation, Task? cleanup = null, TimelineSelection? selection = null,
+        GameSession? garage = null, TyreResetPreparation? prepared = null, HeatOverrides? heat = null, string mode = "captured", double[]? condition = null, double[]? flatSpots = null, string[]? wheelModes = null)
     {
         try
         {
             _sessionMenu.RequirePracticeAsync(cancellation, retryOnTimeout: true).GetAwaiter().GetResult();
-            using var session = GameSession.Attach(offsetDirectory, forWriting: true);
+            using var attachment = garage is null ? GameSession.Attach(offsetDirectory, forWriting: true) : null;
+            var session = garage ?? attachment!;
             var placementReader = new LiveStateReader(session);
             directReset = placementReader.ReadControlOwner(placementReader.ResolveSlotIndex()) == 0;
             if (cleanup is not null && !directReset) throw new GateException("Wait for the previous garage placement to finish cleanup.");
+            if (directReset && prepared is not null) throw new GateException("Drive started before teleport was armed.");
             if (directReset && tyreOptions is not null)
                 throw new GateException("Return to the garage to apply tyre overrides, or turn off the override to teleport with your current tyres.");
             var (checkpoint, identity) = PlacementService.ResolveDestination(
                 offsetDirectory, Checkpoints, name, selection?.Checkpoint);
             selection?.RequireContext(session.ExecutableSha256, identity);
             if (selection is not null)
-                Log($"Recorded segment {selection.SegmentId}, sample {selection.Sequence}, simulation {selection.Timestamp:R} s; restoring pose{(restoreSpeed ? ", speed and gear" : " standing")}. {(tyreOptions is null ? "Keeping current tyres." : "Applying requested tyre settings before restoring motion.")}");
+                Log($"Recorded segment {selection.SegmentId}, sample {selection.Sequence}, simulation {selection.Timestamp:R} s; restoring pose{(restoreSpeed ? ", speed and gear" : " standing")}.");
+            var temperatures = TeleportHeat.ForTeleport(checkpoint, mode, heat, condition,
+                prepared is not null || tyreOptions is not null, Log, flatSpots, wheelModes);
+            if (temperatures is not null)
+            {
+                static string Targets(double?[] values) => string.Join("/", values.Select(v => v?.ToString("F1") ?? "unchanged"));
+                Log($"Teleport °C (FL/FR/RL/RR): tyres {Targets(temperatures.Tyres)}, brakes {Targets(temperatures.Brakes)}.");
+            }
             if (restoreSpeed) RollingMotion.RequireEligible(checkpoint, session.Offsets.Motion is not null, identity);
             if (directReset)
             {
                 var reset = DirectReset.Restore(session, checkpoint, offsetDirectory, _sessionMenu, restoreSpeed,
-                    message => OnProgress(new(PlacementPhase.Restoring, message)), cancellation);
+                    message => OnProgress(new(PlacementPhase.Restoring, message)), cancellation, temperatures);
                 cleanup?.GetAwaiter().GetResult();
                 lock (_gate)
                     if (cleanup is not null && _cleanupFailure is not null)
@@ -782,7 +905,7 @@ public sealed class PlacementRunner(string offsetDirectory, string dataDirectory
             }
 
             var outcome = service.Place(plan, offsetDirectory, _sessionMenu, OnProgress, cancellation,
-                tyreOptions: tyreOptions, restoreSpeed: restoreSpeed);
+                tyreOptions: tyreOptions, restoreSpeed: restoreSpeed, prepared: prepared, heat: temperatures);
             lock (_gate)
             {
                 _lastOutcome = outcome;

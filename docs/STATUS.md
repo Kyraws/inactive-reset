@@ -1,10 +1,152 @@
 # Status and known limitations
 
-Reviewed 2026-12-09. Implementation and recorded experiments do not guarantee
+Reviewed 2026-12-18. Implementation and recorded experiments do not guarantee
 compatibility with every car, circuit or future build. See
 [Architecture](ARCHITECTURE.md), [Placement](PLACEMENT.md) and [Tyres](TYRES.md).
 
 ## Current verification
+
+### Direct reset performance · local v0.5.2
+
+On 2026-12-18, Direct with EAC off, solo Barcelona_2025 Practice, LMU
+`1CFBEB123D0314589E18E4BB406278D0112754D6604FCA8C3BAB11417AD9ECCC`,
+both versions completed 25/25 Mercedes Medium placements. For the same
+162.23 km/h Quick checkpoint, five warm rolling Captured trials per build
+gave these medians from the placement runner.
+
+| Interval | Before | After |
+| --- | ---: | ---: |
+| Request to pause | 1,077 ms | 414 ms |
+| Verified pause interval | 940 ms | 445 ms |
+| Request to resume | 2,036 ms | 860 ms |
+| First advancing SDK frame | 2,060 ms | 891 ms |
+| Hold Brakes restored | 2,485 ms | 916 ms |
+| Operation complete | 4,150 ms | 2,868 ms |
+
+These are instrumented wall times. The pause interval brackets the
+verified pause flag. The first moving frame with matching gear and control
+owner, followed by assist restoration, estimates handoff. Hardware input
+latency was not measured. The desktop can also refresh state before dispatch.
+Three uninstrumented Quick rolling Captured trials per build gave median
+completion of 4,258 and 2,949 ms. Quick Capture itself showed no clear
+improvement. The two-second observation remains in place.
+
+Separate Mercedes, Oreca and BMW verification runs reproduced all 15
+reference payloads. Five recorded garage arrivals and three recorded
+on-track resets passed. Of 31,567 correlated capture observations, 31,564
+included matched wear. Three exceeded the 50 ms window during one BMW
+corner. The production repeat completed 13,996/13,996 guided captures.
+Across the two guided runs, the longest recorder gaps were 70 and 50 ms,
+including part boundaries. These samples do not establish a reliability
+guarantee. See [placement](PLACEMENT.md) and [tyres](TYRES.md).
+
+### Captured tyre restoration · local v0.5.2
+
+**2026-12-18 reliability follow-up.** Direct, EAC off, solo Barcelona_2025
+Practice, zero AI, realistic wear, stock setup and assists. Executable
+`1CFBEB123D0314589E18E4BB406278D0112754D6604FCA8C3BAB11417AD9ECCC`.
+The final study instrumented the production algorithms with the recorder
+running. These counts describe correlated samples within repeated manoeuvres.
+
+| Vehicle | Earlier racing series | Final series |
+| --- | ---: | ---: |
+| Mercedes #79 Medium | 1,973 / 2,001 | 824 / 824 |
+| Oreca #3 Medium | 4,970 / 4,984 | 1,492 / 1,492 |
+| BMW #15 Soft | 17,162 / 17,300 | 16,010 / 16,011 |
+
+Across 18,327 logged captures, every accepted profile matched all four SDK
+fractions. No pair exhaustion or simulation-window refusal. One BMW capture
+at 263.2 km/h omitted wear as the rear-left tyre went flat. The study logger
+then stopped on a damaged tyre before logging another complete row.
+Six passes above 300 km/h yielded 448/448, peak 306.52. Four earlier
+matched BMW passes per sampler yielded 283/295 above 300 on the previous
+loop and 304/304 with publication-aware retries before final poll spacing.
+
+The final controller run yielded 14,075/14,075 guided captures over 260.75 s.
+The recorder retained 12,939 samples during guidance with no reported drops
+and a maximum gap of 50 ms. An earlier unspaced experiment had one SDK lock
+timeout and a 1.28 s recording gap. The cause was not isolated.
+
+All 24 final direct resets verified the entire paused heat and wear payload.
+Earlier live trials reproduced surface refusals. Releasing an untouched pause
+and rechecking on a fresh frame recovered a 9.215 °C discrepancy in the
+aligned prototype. The 2 °C guard remains. In separate Oreca controls,
+holding the brake into pause entry produced up to 85.50 °C of surface change
+after resume, versus 0.23 °C on released repeats. These are advancing readings.
+All five production garage placements verified arrival after the sampling-order
+fix. Three on-track recorded placements also passed. See [Tyres](TYRES.md),
+[Placement](PLACEMENT.md) and local issue 04 for protocols and limitations.
+
+**Earlier racing baseline, 2026-12-18.** Direct solo Barcelona Practice, same build,
+cars and dry compounds as below, realistic wear. These are correlated
+capture attempts across scripted sections, including some spins and excursions.
+Rolling starts were synthetic. Speeds are measured after the two-second
+observation, under keyboard control or coasting.
+
+| Vehicle | Complete profiles | Peak km/h |
+| --- | ---: | ---: |
+| Mercedes #79 Medium | 1,973 / 2,001 | 254.55 |
+| Oreca #3 Medium | 4,970 / 4,984 | 274.72 |
+| BMW #15 Soft | 17,162 / 17,300 | 306.49 |
+
+All 24,105 accepted profiles matched all four SDK wear fractions. Of 24,285
+attempts, 179 exhausted the paired reads and one exceeded the simulation
+window. Above 300 km/h, six BMW runs yielded 375/387. The BMW also completed
+a 135.59 s lap under waypoint control at lower speeds.
+
+All 43 successful direct restores reproduced their respective paused heat
+and wear payloads. Four more refused temperature preflight. Rapidly changing
+surface readings sometimes differed even after the pause settled. The
+baseline had no automatic retry. A shared SDK/physics tick remains unavailable.
+
+Recorded-frame placement completed 19 on-track and ten garage operations
+across the three modes. Six garage arrivals warned about small nonzero
+motion before handoff. Rule and Hold Brakes cleanup passed where applicable.
+The BMW's recorded 305.24 km/h target resumed at 304.33 on track and 304.36
+from the garage. A Mercedes recording was refused in the Oreca. Four false
+laps spanning resets were excluded on replay while the complete lap remained.
+See [Recorder](TELEMETRY_TIMELINE.md) and local issue 04.
+
+Solo Barcelona Practice on 2026-12-17, Direct launch, zero AI, unchanged setup
+apart from tyre selection, executable SHA-256
+`1CFBEB123D0314589E18E4BB406278D0112754D6604FCA8C3BAB11417AD9ECCC`.
+Production wear capture and reset passed on Mercedes #79:Spa Medium and Wet,
+BMW #15:SPA Soft, Medium and Wet, and DKR Oreca #3:ELMS25 Medium and Wet.
+This covers standing and rolling direct and garage paths across the sample.
+Vehicle, compound and model mismatches skipped wear. Matching profiles passed
+afterwards. A saved rolling Oreca profile restored after a Direct game restart.
+A subsequent Quick Capture retained ten zero-depth points. Live and Captured
+standing resets passed. Menu settings matched the initial snapshot.
+
+On 2026-12-18 in the same solo setup and build, the previous sampler completed
+649/685 attempts. In 273 accepted profiles at least one cache rounded to a
+different value from the saved SDK wear. The revised sampler brackets the
+checkpoint frame with matching physics reads and requires SDK precision.
+
+| Final series | Complete / attempts |
+| --- | ---: |
+| Mercedes #79 Medium | 480 / 481 |
+| Oreca #3 Medium with natural flat spots | 670 / 670 |
+| BMW #15 Soft | 488 / 488 |
+
+All 1,638 accepted profiles agreed at SDK precision. One Mercedes braking
+capture omitted wear after 48 tries. Of 1,639 attempts, 726 retried.
+Median/p95/max capture times were 15.78/30.09/47.41 ms including SDK wait,
+excluding attachment and saving. The sample included 240 stopped, 231 at
+120–145.1 km/h and 262 under braking with a wheel below 1 rad/s above
+20 km/h. Categories overlap. Short scripted runs do not establish endurance
+or atomic agreement between the SDK and unpublished physics ticks.
+
+The Oreca's 30 successful Saved and six Quick restores each reproduced
+their source's paused wear and heat payloads exactly, including ten zero
+depths. One additional reset after braking refused temperature preflight
+before writes. A settled retry passed. Under braking, subsequent point loss
+reached 1.81 mm. See local issue 04 for the first resumed samples and limits.
+No new physical wheel binding, older build or injected
+mid-write failure trial. Handling was accepted for Practice. Exact grip
+equivalence remains unproven.
+
+### Earlier verification
 
 - The November repository cleanup passed 666 offline backend tests and 247
   assertions across five WebView2 fixtures. Production HTTP, recorded selection,
@@ -18,8 +160,7 @@ compatibility with every car, circuit or future build. See
 ## Priority fixes
 
 The desktop app, `cli serve`, and `cli record` support bounded SDK recording.
-Recorded-frame teleport has offline coverage and limited live garage-handoff
-evidence from the integration trials below. Native-state restoration remains
+Recorded-frame teleport has offline and live coverage above. Native-state restoration remains
 unsupported. See the [native-state observation evidence](research/NATIVE_STATE_EVIDENCE.md).
 
 The owner's 2026-11-03 Bahrain Paddock / TF Sport #2 recording contains 9,040
@@ -128,11 +269,11 @@ measurements and the maintainer-only `66942337` experiment remain in
   Further live work must cover
   repeated resets, varied cars/setups/surfaces, capture coherence, session/close
   transitions, start/finish timing and forced-sector splits.
-- Captured tyre-state, fuel and general damage restoration are absent. Garage tyre
-  preparation keeps fitted compounds and sets per-wheel condition/optional initial
-  heat; physics then evolves normally. Compound selection needs loaded-vehicle
-  availability/index resolution. SDK wear is raw 0..1, not grip/tread percentage;
-  temperature channels are physical left/centre/right.
+- Fuel and general damage restoration are absent. [Tyres & brakes](TYRES.md)
+  can restore compatible distributed wear and approximate heat. Captures without
+  profiles, including SDK-only recorded frames, preserve fitted wear in Captured.
+  LMU can persist changes to garage inventory. Compound selection stays in LMU.
+  SDK wear is raw 0..1. Temperature channels are physical left/centre/right.
 - SDK telemetry remains read-only. Offline payload tests reach 350 km/h, and a
   recorded garage rolling-start test reached 148.52 km/h. Those bounds apply to
   their respective checks.

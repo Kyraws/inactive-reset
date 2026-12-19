@@ -8,7 +8,7 @@ public sealed record TyreTemperatures(double Left, double Centre, double Right);
 public sealed record WheelTyreState(TyreTemperatures SurfaceCelsius,
     double CarcassCelsius, TyreTemperatures InnerLayerCelsius,
     double WearRaw, byte CompoundIndex, byte CompoundType,
-    bool Flat = false, bool Detached = false);
+    bool Flat = false, bool Detached = false, double? BrakeCelsius = null);
 public sealed record TyreState(byte VehicleClass, string FrontCompound, string RearCompound,
     WheelTyreState FrontLeft, WheelTyreState FrontRight,
     WheelTyreState RearLeft, WheelTyreState RearRight)
@@ -31,7 +31,7 @@ public sealed record TyreState(byte VehicleClass, string FrontCompound, string R
 internal sealed record TyreTelemetryOffsets(int VehicleClass, int FrontCompound,
     int RearCompound, int CompoundNameSize, int Wheels, int WheelStride,
     int Temperature, int Wear, int Carcass, int InnerLayer, int CompoundIndex, int CompoundType,
-    int? Flat = null, int? Detached = null)
+    int? Flat = null, int? Detached = null, int? Brake = null)
 {
     internal static TyreTelemetryOffsets? Load(JsonElement root, JsonElement telem)
     {
@@ -50,6 +50,7 @@ internal sealed record TyreTelemetryOffsets(int VehicleClass, int FrontCompound,
             wheel.GetProperty("mCompoundIndex").GetInt32(),
             wheel.GetProperty("mCompoundType").GetInt32(),
             wheel.TryGetProperty("mFlat", out var flat) ? flat.GetInt32() : null,
-            wheel.TryGetProperty("mDetached", out var detached) ? detached.GetInt32() : null);
+            wheel.TryGetProperty("mDetached", out var detached) ? detached.GetInt32() : null,
+            wheel.TryGetProperty("mBrakeTemp", out var brake) ? brake.GetInt32() : null);
     }
 }

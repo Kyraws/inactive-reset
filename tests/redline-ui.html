@@ -15,6 +15,7 @@ async function run(){
  let prefs={schema:1,style:'redline',theme:'midnight',density:'comfortable',pins:[],cars:[],tracks:[],checkpoints:[],plans:[]};
  let setup={selection:{selectedCar:car,trackInfo:track,classesSelection:['GT3'],fullGrid:false},amounts:{PRACTICE:1,QUALIFY:0,WARMUP:1,RACE:0},settings:{SESSSET_Practice_Length:setting(45),SESSSET_WarmUp_Length:setting(10),SESSSET_weather:setting(4,'Scripted'),SESSSET_AI_Strength:setting(95,'95%'),SESSSET_Num_Opponents:setting(0),SESSSET_flag_rules:setting(2,'Full')},assists:{},weather:{PRACTICE:Object.fromEntries(['START','NODE_25','NODE_50','NODE_75','FINISH'].map(n=>[n,{WNV_RAIN_CHANCE:setting(0,'0%'),WNV_TEMPERATURE:setting(24,'24°C')}])),QUALIFY:{},RACE:{}}};
  for(const key of ['Qualify_Length','race_time','Race_Laps','practice1_starting_time','qualify_starting_time','warmup_starting_time','race_starting_time','private_prac','private_qual','Finish_Criteria','formation','Grid_Position','pract1_realroad_init','pract1_realroad_wet','pract1_realroad_temperatures','realroad_timescale_practice','qual1_realroad_init','qual1_realroad_wet','qual1_realroad_temperatures','realroad_timescale_qualify','race_realroad_init','race_realroad_wet','race_realroad_temperatures','realroad_timescale_race','timescaled_weather','AI_Aggression','Damage_Multi','Mech_Failures','Fuel_Usage','Tire_Wear','tire_warmers','tires_available_in_garage','keep_tire_inv_on_track_change','cut_rules','cuts_allowed','blue_flags','parc_ferme'])setup.settings['SESSSET_'+key]||=setting(1);
+ setup.settings.SESSSET_race_timescale=setting(1,'Normal');
  for(const fields of Object.values(setup.weather.PRACTICE))for(const key of ['WNV_SKY','WNV_HUMIDITY','WNV_WINDSPEED','WNV_WINDDIRECTION'])fields[key]=setting(0);
  setup.settings.SESSSET_practice1_starting_time=setting(960,'16:00');
  setup.settings.SESSSET_qualify_starting_time=setting(-1,'Default ( 2:10 PM )');
@@ -22,7 +23,7 @@ async function run(){
  let driving=false,gameClosed=false;
  const native=()=>({connected:!gameClosed,game:{running:!gameClosed},session:{track:'Barcelona',vehicle:'Team Car',capturable:true},checkpoints,inGarage:!driving,tyreRules:{inGarage:!driving},rollingStartSupported:true,phase:'Idle',busy:false,log:[]});
  const map={id:'layout',track,points:[{type:0,x:0,z:0},{type:0,x:100,z:0},{type:0,x:100,z:100},{type:0,x:0,z:100},{type:1,x:-5,z:0},{type:1,x:-5,z:100},{type:149,x:40,z:70}]};
- let writes=[],managed=[],deleted,holdAmountSave,failSetupRead=false,setupReads=0;
+ let writes=[],managed=[],deleted,holdAmountSave,failSetupRead=false,setupReads=0,catalogReads=0,pid=123;
  const laps=Array.from({length:50},(_,i)=>({Id:'lap-'+(i+1),Number:i+1,SegmentId:'recorded',Identity:{Track:'Barcelona',Vehicle:'Team Car'},HasSpeedEligiblePoints:i===0,Duration:i===9?91:100}));
  const frames=[
    {Sequence:1,Elapsed:0,X:0,Z:0},{Sequence:2,Elapsed:89.8,X:30,Z:10},{Sequence:3,Elapsed:90.2,X:50,Z:20},
@@ -32,7 +33,9 @@ async function run(){
  const events=['beginner','beginner','beginner','intermediate','intermediate','intermediate','advanced','advanced','weekly','weekly','special','special'].map((category,i)=>({id:'event'+i,category,title:i%2?'Long-distance multiclass championship rehearsal':'Official GT Sprint',content:{track:{name:i%2?'Circuit de Barcelona-Catalunya — Grand Prix':'Bahrain International Circuit — Outer',subItems:[]}},times:[],sessions:['Qualifying','Race'].map(type=>({type,duration:type==='Race'?'45m':'15m',timeOfDay:'15h',realRoad:'green',weather:[]}))}));
  events[11].content.track={name:'LeMansWEC',subItems:[{name:'24 Heures du Mans',scn:'LeMansWEC_Alternate'}]};
  events[7].content.track={name:'Daytona',subItems:[{name:'Daytona Road Course',scn:'Daytona'}]};
+ let captureFrame;
  async function fake(path,opts){
+   if(path==='/api/session/catalog')catalogReads++;
    const body=opts?.body?JSON.parse(opts.body):null;let value={};
    if(path==='/api/lab/preferences'){if(body){prefs=structuredClone(body);value={ok:true};}else value=prefs;}
    else if(path==='/api/state')value=native();
@@ -44,7 +47,7 @@ async function run(){
    else if(path==='/api/session/catalog')value={cars:[car,{...car,id:'gt3',fullPathTree:'2026, GT3, A much longer GT3 car model name'},{...car,id:'lmp2',fullPathTree:'2026, LMP2, Prototype'}],tracks:[track,{id:'lemans',owned:true,name:'24 Heures du Mans',sceneDesc:'LeMansWEC'},{id:'lemans-mulsanne',owned:true,name:'Circuit de la Sarthe Mulsanne',sceneDesc:'LeMansWEC_Mulsanne'},{id:'daytona',owned:true,name:'Daytona Road Course',sceneDesc:'Daytona'},{id:'daytona-short',owned:true,name:'Daytona Short',sceneDesc:'Daytona_Short'}]};
    else if(path==='/api/session/state'){
      if(gameClosed)return {ok:false,json:async()=>({error:'LMU closed'})};
-     value={pid:123,state:{settingMode:'SETTING_GRANDPRIX',gameState:driving?'GSTATE_DYN':'GSTATE_SETUP',gameSession:'PRACTICE1',navigationState:'NAV_MAIN_MENU'},loadingStatus:{loading:false}};
+     value={pid,state:{settingMode:'SETTING_GRANDPRIX',gameState:driving?'GSTATE_DYN':'GSTATE_SETUP',gameSession:'PRACTICE1',navigationState:'NAV_MAIN_MENU'},loadingStatus:{loading:false}};
    }
    else if(path==='/api/track-maps')value={tracks:[track]};
    else if(path.startsWith('/api/track-map?'))value=map;
@@ -53,6 +56,10 @@ async function run(){
    else if(path.startsWith('/api/official-sessions'))value={events,warnings:[],fetchedAt:new Date().toISOString()};
    else if(path==='/api/session/action'){
      writes.push(body);
+     if(body.key==='SESSSET_pract1_realroad_temperatures')setup.settings[body.key]=setting(1-setup.settings[body.key].currentValue);
+     if(body.key==='SESSSET_pract1_realroad_wet')setup.settings[body.key]=setting(0,'Damp');
+     if(body.key==='SESSSET_realroad_timescale_practice')setup.settings[body.key]=setting(setup.settings[body.key].currentValue+body.steps);
+     if(body.key==='SESSSET_pract1_realroad_init')setup.settings[body.key]=setting(3,'Preset: Light');
      if(body.action==='sessionValue')setup.settings[body.key]=setting(body.value);
      if(body.action==='setting'&&body.key==='SESSSET_Finish_Criteria'){
        const mode=setup.settings[body.key].currentValue+(body.steps===0?-1:1);
@@ -64,6 +71,10 @@ async function run(){
      }
      if(body.action==='amount'){await holdAmountSave;setup.amounts[body.session]=body.amount;}
      value=setup;
+   }
+   else if(path==='/api/capture'&&body.quick){
+     checkpoints.push(captureFrame);
+     value={ok:true,id:captureFrame.id};
    }
    else if(path==='/api/checkpoints/manage'){
      managed.push(body);
@@ -104,8 +115,9 @@ async function run(){
  const circuitHeight=circuitPreview().getBoundingClientRect().height;
  const daytonaPhoto=d.querySelector('[data-preview-circuit=Daytona] img');
  d.querySelector('[data-preview-circuit="Le Mans"]').click();
- check(d.querySelector('.circuit-card img')&&d.querySelectorAll('.circuit-layouts [data-track]').length===2&&quickCircuit.value==='Barcelona','Circuit cards preview artwork and layouts before changing the draft');
+ check(d.querySelector('.circuit-card img')&&d.querySelectorAll('.circuit-layouts [data-track]').length===2&&ui.snapshotPlan().track==='lemans','Circuit cards select the first owned layout in the draft');
  circuitDialog.querySelector('[data-track=lemans-mulsanne]').click();
+ check(ui.snapshotPlan().track==='lemans-mulsanne','A different layout can override the automatic selection');
  const leMansButtons=[...circuitPreview().querySelectorAll('.builder-layouts button')];
  check(leMansButtons.map(button=>button.textContent).join('|')==='Grand Prix · WEC|Circuit de la Sarthe Mulsanne'&&leMansButtons.every(button=>button.scrollWidth<=button.clientWidth&&button.scrollHeight<=button.clientHeight),'Both full Le Mans layout names fit the main circuit card');
  d.querySelector('[data-preview-circuit=Daytona]').click();
@@ -114,7 +126,7 @@ async function run(){
  check(daytonaPhoto===d.querySelector('[data-preview-circuit=Daytona] img')&&initialCircuitTop===circuitDialog.getBoundingClientRect().top,'Circuit browsing keeps photos mounted and the dialog in place');
  check(layoutTop()===initialLayoutTop,'Circuit and layout changes hold the layout heading in place');
  check(daytonaLayouts.length===2&&daytonaLayouts[0].offsetTop===daytonaLayouts[1].offsetTop,'Exact layouts have outlines and share one row');
- daytonaLayouts[0].click();
+ check(daytonaLayouts[0].getAttribute('aria-pressed')==='true','First layout is highlighted without an extra click');
  check(d.querySelector('.circuit-art img').getAttribute('src')===daytonaPhoto.getAttribute('src')&&d.querySelector('.circuit-art [data-builder-map]').dataset.builderMap==='daytona','Main preview shares the photo and uses the selected layout geometry');
  const selectedHeight=circuitPreview().getBoundingClientRect().height;
  check(Math.abs(selectedHeight-circuitHeight)<.05,'Circuit layout count does not change the main preview height');
@@ -148,8 +160,10 @@ async function run(){
  activeCheckpoint.rollingUnavailableReason='Captured gear opposes the recorded direction of travel.';
  await ui.refresh();
  const motionHint=d.getElementById('restoreSpeedHint');
+ const standingRow=d.querySelector('#destinationList [aria-pressed=true]');
+ check(standingRow.querySelector('.standing-only')&&!standingRow.textContent.includes('km/h'),'Standing-only label replaces speed even for an ineligible moving capture');
  frame.style.width='800px';await new Promise(r=>w.requestAnimationFrame(r));
- check(d.getElementById('placeBtn').disabled&&!motionHint.hidden&&motionHint.getBoundingClientRect().width>0&&motionHint.textContent.includes('opposes the recorded direction'),'Disabled moving reset explains the rejection in Saved checkpoints');
+ check(!d.getElementById('placeBtn').disabled&&!motionHint.hidden&&motionHint.getBoundingClientRect().width>0&&motionHint.textContent.includes('opposes the recorded direction'),'Standing preview explains the rejection in Saved checkpoints');
  activeCheckpoint.rollingEligible=true;delete activeCheckpoint.rollingUnavailableReason;await ui.refresh();
  check(!d.getElementById('placeBtn').disabled&&!motionHint.textContent.includes('opposes the recorded direction'),'Eligible checkpoint clears the rejection');
  frame.style.width='1280px';driving=false;await ui.poll();await ui.refresh();
@@ -160,7 +174,17 @@ async function run(){
  const selected=d.getElementById('cp').value;d.querySelector('#checkpointCards [data-preview-checkpoint=b]').click();
  check(ui.getPreview()==='b'&&d.getElementById('cp').value===selected,'Map preview does not change destination');
  check(!d.getElementById('practicePanel').hidden===false,'Preview stays in library');
+ check(d.querySelector('#destinationList [data-map-checkpoint=b] .standing-only'),'Other car is marked standing only');
  d.querySelector('#libraryPreview button[data-map-checkpoint=b]').click();check(d.getElementById('cp').value==='b'&&!d.getElementById('practicePanel').hidden,'Explicit selection opens Practice without moving car');
+ const filter=d.getElementById('savedFilter');
+ check(d.getElementById('quickList').getBoundingClientRect().top===d.getElementById('destinationList').getBoundingClientRect().top,'Quick and Saved rows start level');
+ filter.click();
+ check(!d.getElementById('cp').value&&d.getElementById('placeBtn').disabled&&!d.querySelector('#destinationList [data-map-checkpoint=b]'),'Hiding a selected car clears the destination');
+ check(d.querySelectorAll('#practiceMap .saved-pin').length===1&&d.querySelectorAll('#practiceMap .quick-pin').length===1,'Filter removes only the other Saved pin');
+ await ui.runPracticeInput('next');await ui.refresh();await ui.runPracticeInput('previous');
+ check(d.getElementById('cp').value==='a','Filtered cycling wraps within the visible list after refresh');
+ filter.click();await ui.runPracticeInput('next');
+ check(d.getElementById('cp').value==='b'&&d.querySelectorAll('#practiceMap .saved-pin').length===2,'Restoring other cars includes them in Next and the map');
  check(writes.length===0,'Map selection performs no game write');
  await ui.manageCheckpoint('copy','q');d.getElementById('checkpointEditName').value='Permanent';d.getElementById('checkpointEditForm').requestSubmit();
  await until(()=>!d.getElementById('checkpointEdit').open,'Permanent copy saved');
@@ -238,12 +262,31 @@ async function run(){
  await ui.runPracticeInput('nextQuick');const firstQuick=d.getElementById('cp').value;
  await ui.runPracticeInput('next');const nextNamed=d.getElementById('cp').value;
  await ui.runPracticeInput('nextQuick');
- check(firstQuick.startsWith('long-quick-')&&!nextNamed.startsWith('long-quick-')&&d.getElementById('cp').value!==firstQuick,'Independent bindings remember each position');
+ check(firstQuick.startsWith('long-quick-')&&!nextNamed.startsWith('long-quick-')&&d.getElementById('cp').value===firstQuick,'Changing groups starts at the first visible row');
+ const quickRows=[...d.querySelectorAll('#quickList .destination-option')];
+ quickRows.at(-2).click();await ui.runPracticeInput('nextQuick');
+ const last=d.querySelector('#quickList [aria-pressed=true]'),box=d.getElementById('quickList').getBoundingClientRect();
+ check(last.dataset.mapCheckpoint===quickRows.at(-1).dataset.mapCheckpoint&&last.getBoundingClientRect().bottom<=box.bottom+1,'Mouse then Next scrolls to the last Quick Capture');
+ check(d.querySelector('.quick-pin.selected text').textContent===String(quickRows.length)&&last.textContent.includes('G3'),'Selected pin uses Quick row number and row shows gear');
+ for(const method of ['button','hotkey']){
+   for(const [speedKmh,gear] of [[0,0],[0,1],[0.49,1],[0.50,1],[90,3]]){
+     const id=method+'-'+speedKmh+'-'+gear, rollingEligible=speedKmh>=0.5;
+     captureFrame={...checkpoints.find(c=>c.id==='q'),id,speedKmh,gear,rollingEligible};
+     if(method==='button')d.getElementById('quickCaptureButton').click();
+     else await ui.runPracticeInput('capture');
+     await until(()=>d.getElementById('cp').value===id,id+' selected');
+     const toast=d.getElementById('labToast');
+     check(!toast.hidden&&!toast.classList.contains('error')&&
+       (rollingEligible?toast.textContent.includes('saved and selected'):d.getElementById('labToastText').textContent==='Saved · Standing start'),
+       id+' announces successful save');
+     check(!d.getElementById('placeBtn').disabled&&d.getElementById('destinationSpeed').textContent.startsWith(rollingEligible?'Rolling':'Standing'),id+' gates motion only');
+   }
+ }
  const clearRequests=managed.length;
  await ui.runPracticeInput('clearQuick');
  check(managed.length===clearRequests&&d.getElementById('clearQuickStatus').textContent.includes('Barcelona'),'First clear only describes its scope');
  await ui.runPracticeInput('clearQuick');
- check(managed.at(-1).action==='clearQuick'&&managed.at(-1).ids.length===41&&checkpoints.some(point=>point.id==='elsewhere'),'Second clear keeps captures outside the selected scope');
+ check(managed.at(-1).action==='clearQuick'&&managed.at(-1).ids.length===51&&checkpoints.some(point=>point.id==='elsewhere'),'Second clear keeps captures outside the selected scope');
 
  d.getElementById('practiceTyresView').click();
  check(d.getElementById('practiceTyres').open,'Tyre editor opens');
@@ -261,6 +304,8 @@ async function run(){
    timing.querySelector(`[data-timing-stage="${stage}"]`).click();
    return timing.querySelector('.timing-options').getBoundingClientRect().height;
  });
+ const acceleration=timing.querySelector('select[aria-label="Time acceleration"]');
+ check(acceleration.options.length===61&&acceleration.options[0].text==='Frozen'&&acceleration.options[60].value==='60','Time acceleration offers only Frozen, Normal and 2–60×');
  check(timingHeightByStage.length===4&&timingHeightByStage.every(height=>Math.abs(height-timingHeightByStage[0])<.05),'All four timing panels have the same height');
  timing.querySelector('[data-timing-stage=RACE]').click();
  check(timing.getBoundingClientRect().height===stableHeight&&timing.querySelector('#value-SESSSET_race_time')&&
@@ -329,6 +374,43 @@ async function run(){
  d.getElementById('builderApply').click();
  await until(()=>d.getElementById('builderStatus').textContent.includes('Session applied'),'Timed race applied');
  check(writes.some(body=>body.action==='raceMinutes'&&body.value===10)&&setup.settings.SESSSET_Finish_Criteria.currentValue===2&&setup.settings.SESSSET_race_time.currentValue===10,'Entering 10 applies exactly 10 timed minutes');
+ const previousReads=catalogReads;
+ setup.settings.SESSSET_pract1_realroad_wet=setting(0,'Dry');
+ setup.settings.SESSSET_pract1_realroad_init={...setting(4,'Preset: Medium'),numStepsTotal:2147483647};
+ setup.settings.SESSSET_realroad_timescale_practice={...setting(0,'Static'),numStepsTotal:16};
+ pid++;await ui.poll();await ui.poll();
+ check(catalogReads===previousReads+1,'Refresh ownership once on a new LMU process');
+ reload.click();reload.click();
+ await until(()=>!start.disabled&&d.getElementById('builderStatus').textContent.includes('Reloaded'),'Refresh menu');
+ check(catalogReads===previousReads+2,'Reload refreshes ownership');
+ d.querySelector('[data-builder-open=weather]').click();
+ const temp=timing.querySelector('select[aria-label="Track temperatures"]');
+ const choices=label=>timing.querySelector('select[aria-label="'+label+'"]');
+ check(choices('Starting grip').selectedOptions[0].text==='Preset: Medium'&&choices('Starting grip').options[2].text==='Preset: Heavy','Starting grip follows LMU file indexes');
+ check(choices('Grip evolution').options.length===17&&choices('Grip evolution').options[0].value==='-1'&&choices('Grip evolution').options[16].text==='15×','Named and multiplier evolution modes');
+ check(Array.from(choices('Weather mode').options,o=>o.text).join('|')==='Sunny|Cloudy|Rainy|Track default|Scripted','Weather modes match live LMU order');
+ const air=timing.querySelector('input[aria-label="Air temperature"]');
+ check(air.min==='5'&&air.max==='40'&&timing.textContent.includes('RealRoad file'),'Air bounds and track temperature source explained');
+ check(temp&&Array.from(temp.options,o=>o.text).join('|')==='Generated|From file','Only real LMU track temperature modes are offered');
+ const beforeWrites=writes.length,beforeReads=setupReads;
+ temp.value=String(1-Number(temp.value));temp.dispatchEvent(new w.Event('change',{bubbles:true}));
+ timing.close();apply.click();
+ await until(()=>!start.disabled,'Temperature applied and Start enabled');
+ check(writes.length===beforeWrites+1&&setupReads===beforeReads+1,'One temperature write and no redundant full setup read');
+ d.querySelector('[data-builder-open=weather]').click();
+ const wet=timing.querySelector('select[aria-label="Starting wetness"]');
+ wet.value='2';wet.dispatchEvent(new w.Event('change',{bubbles:true}));
+ timing.close();apply.click();
+ await until(()=>!start.disabled,'Wetness applied');
+ check(writes.length===beforeWrites+2&&ui.snapshotPlan().display.SESSSET_pract1_realroad_wet==='Damp','Dry and Damp remain distinct with equal numeric depth');
+ d.querySelector('[data-builder-open=weather]').click();
+ for(const [name,value] of [['Starting grip','3'],['Grip evolution','15']]){
+   const select=choices(name);select.value=value;select.dispatchEvent(new w.Event('change',{bubbles:true}));
+ }
+ check(choices('Starting grip').selectedOptions[0].text==='Preset: Light'&&choices('Grip evolution').value==='15','Draft keeps named grip and evolution');
+ timing.close();apply.click();
+ await until(()=>!start.disabled,'Grip settings applied');
+ check(writes.length===beforeWrites+4&&writes.at(-1).steps===15,'Grip evolution moves directly to the requested multiplier');
  w.redlineTestUi=ui;
  document.getElementById('report').textContent='PASS '+count+' Redline checks passed';
 }

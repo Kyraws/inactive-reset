@@ -201,7 +201,7 @@ internal static class Program
                     File.WriteAllLines(path, new[] {
                         new InactiveReset.Core.TimelineEntry("header", 0, 0, Identity: identity, Utc: DateTimeOffset.UtcNow, SegmentId: "segment"),
                         Point(41, 10, 500, 0, 3), Point(42, 10.2, 0, 0, 0),
-                        Point(43, 10.4, 100, 8, 7), Point(44, 10.6, 500, 5, 12),
+                        Point(43, 10.4, 100, 3, 2), Point(44, 10.6, 500, 2, 4),
                     }.Select(e => JsonSerializer.Serialize(e)));
                     await core.ExecuteScriptAsync("""
                         globalThis.fixturePractice = {track:'track', api, selectionRequests:0};
@@ -223,7 +223,7 @@ internal static class Program
                     void WriteRecording(string segment, InactiveReset.Core.RecordingIdentity context, bool standing = false)
                     {
                         var header = new InactiveReset.Core.TimelineEntry("header", 0, 0, Identity: context, Utc: DateTimeOffset.UtcNow, SegmentId: segment);
-                        var frames = new[] { Point(41, 10, 500, 0, 3), Point(42, 10.2, 0, 0, 0), Point(43, 10.4, 100, 8, 7), Point(44, 10.6, 500, 5, 12), Point(45, 10.8, 0, 0, 0) }
+                        var frames = new[] { Point(41, 10, 500, 0, 3), Point(42, 10.2, 0, 0, 0), Point(43, 10.4, 100, 3, 2), Point(44, 10.6, 500, 2, 4), Point(45, 10.8, 0, 0, 0) }
                             .Select(p => p with { Identity = context, SegmentId = segment, Sample = p.Sample! with
                                 { TrackName = context.Track, VehicleName = context.Vehicle,
                                     LocalVelocityMetresPerSecond = standing ? new(0, 0, -0.01f) : p.Sample!.LocalVelocityMetresPerSecond } });
@@ -256,12 +256,12 @@ internal static class Program
                           const click=new DOMPoint(...frame.xy).matrixTransform(svg.getScreenCTM());
                           svg.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:click.x,clientY:click.y}));
                           return timelineSelection?.Sequence===43 && timelineSelection.SpeedEligible
-                            && document.getElementById('destinationSpeed').textContent==='36.0 km/h · gear 2'
+                            && document.getElementById('destinationSpeed').textContent==='Rolling · 36.0 km/h · G2'
                             && fixturePractice.selectionRequests===0
                             && route===document.querySelector('#practiceMap .recorded-line');
                         })()
                         """, "Scrubbing and map clicks must select synchronously from the loaded lap without a request or route redraw");
-                    await Check("document.getElementById('destinationName').textContent.includes('Recorded lap 1 · 0:00.200') && document.getElementById('placeBtn').disabled && document.getElementById('standingBtn').disabled", "Selected frame or disconnected reset gate failed");
+                    await Check("document.getElementById('destinationName').textContent.includes('Recorded lap 1 · 0:00.200') && document.getElementById('placeBtn').disabled", "Selected frame or disconnected reset gate failed");
                     using (var screenshot = File.Create(Path.Combine(output, "recording-selection.png")))
                         await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, screenshot);
                     await core.ExecuteScriptAsync("document.getElementById('practiceTyresView').click()");
@@ -290,7 +290,7 @@ internal static class Program
                     await Capture("eac-single-player");
                     await core.ExecuteScriptAsync("setPage('practice')");
                     await WaitFor("document.getElementById('placeHint').textContent.includes('EAC on')", "Practice restriction did not appear");
-                    await Check("document.getElementById('placeBtn').disabled && document.getElementById('standingBtn').disabled && document.getElementById('tyreResetBtn').disabled", "EAC memory controls were not blocked");
+                    await Check("document.getElementById('placeBtn').disabled && document.getElementById('freshOnPlace').disabled", "EAC memory controls were not blocked");
                     await Capture("eac-practice");
                     host.Menu.Mode = "SETTING_MULTIPLAYER";
                     await core.ExecuteScriptAsync("setPage('setup','sessions');poll()");

@@ -200,7 +200,7 @@ public sealed class DirectPosePlan
 
     public void RequireCurrent()
     {
-        if(_game.Process.HasExited||new LiveStateReader(_game).ResolveSlotIndex()!=_slot||
+        if(!_game.Memory.WriteProcessRunning||new LiveStateReader(_game).ResolveSlotIndex()!=_slot||
             _game.Memory.ReadUInt64(_vehicle+_layout.VehiclePhysics)!=_physics||_game.Memory.ReadUInt64(_physics+_layout.PhysicsBodiesBegin)!=_begin||_game.Memory.ReadUInt64(_physics+_layout.PhysicsBodiesEnd)!=_end)
             throw new GateException("Direct-reset physics context changed.");
         RequireNoCollisionPairs(_game,_vehicle);

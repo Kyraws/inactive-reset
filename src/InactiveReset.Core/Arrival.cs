@@ -3,8 +3,8 @@ namespace InactiveReset.Core;
 /// <summary>
 /// A raw sample of the vehicle the moment a placement lands.
 ///
-/// TIMING MATTERS. This must be sampled the instant control flips to the player,
-/// NOT after any settle delay. Afterwards the driver has control and may legally
+/// Player control can precede the destination pose. Sample at that pose before
+/// settling. Afterwards the driver has control and may legally
 /// shift or move, which would make <see cref="Gear"/> and <see cref="MotionState"/>
 /// meaningless as assertions about what the ENGINE produced.
 /// </summary>
@@ -57,10 +57,17 @@ public sealed record ArrivalVerification
 
 public static class ArrivalCheck
 {
+    internal static bool AtDestination(Vec3 position, Vec3 target)
+    {
+        var dx = position.X - target.X;
+        var dz = position.Z - target.Z;
+        return MathF.Sqrt(dx * dx + dz * dz) <= PlacementReport.GoodHorizontalErrorMetres;
+    }
+
     /// <summary>
     /// Pure. Thresholds are absolute rather than tolerant on purpose: the engine
     /// zeroes the motion block and forces neutral UNCONDITIONALLY on every
-    /// placement path, so anything else is a real deviation from the model.
+    /// placement path. A late observation cannot establish that initial state.
     ///
     /// Pit state is deliberately NOT an anomaly. It is EXPECTED to be non-zero
     /// here — it is the known defect, not a surprise — and flagging it on every
@@ -93,8 +100,8 @@ public static class ArrivalCheck
         }
         if (!motionZeroed)
         {
-            anomalies.Add($"motion state is not zeroed, largest component {largest} "
-                        + "- the engine zeroes all nine slots unconditionally");
+            anomalies.Add($"motion observed at destination, largest component {largest} "
+                        + "- initial zero motion could not be verified");
         }
 
         return new ArrivalVerification

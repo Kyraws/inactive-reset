@@ -210,9 +210,9 @@ internal sealed class MainWindow : Form
         base.WndProc(ref message); // WM_INPUT foreground packets require default cleanup.
     }
 
-    private bool GameFocused()
+    private static bool GameFocused(IntPtr window)
     {
-        GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
+        GetWindowThreadProcessId(window, out var pid);
         if (pid == 0) return false;
         using var process = Process.GetProcessById((int)pid);
         return string.Equals(process.ProcessName, GameSession.ProcessName, StringComparison.OrdinalIgnoreCase);
@@ -220,24 +220,30 @@ internal sealed class MainWindow : Form
 
     private async Task RunInputAsync(string action)
     {
-        if (_view.CoreWebView2 is null) return;
+        var view = _view.CoreWebView2;
+        if (view is null) return;
         try
         {
-            if (!GameFocused()) return;
-            var update = "";
-            if (action is "capture" or "previous" or "next" or "nextQuick" or "previousQuick" or "clearQuick")
+            var window = GetForegroundWindow();
+            if (!GameFocused(window)) return;
+            var bindings = _bindings;
+            var request = await view.ExecuteScriptAsync($"window.beginPracticeInput?.({JsonSerializer.Serialize(action)})");
+            if (!int.TryParse(request, out var id)) return;
+            // Home stops polling and occluded WebViews can defer fetch continuations.
+            string result;
+            try
             {
-                // Practice polling stops on Home; refresh here because occluded WebViews may defer fetch continuations.
                 using var state = JsonDocument.Parse(await InputStateClient.GetStringAsync(_url + "api/state"));
-                if (!GameFocused() || _learningAction is not null) return;
-                update = $"renderCheckpoints({state.RootElement.GetRawText()});";
+                result = state.RootElement.GetRawText();
             }
-            await _view.CoreWebView2.ExecuteScriptAsync($"if (typeof runPracticeInput === 'function') {{ {update} runPracticeInput({JsonSerializer.Serialize(action)}); }}");
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+            { result = "null"; }
+            if (GetForegroundWindow() != window || _learningAction is not null || !ReferenceEquals(bindings, _bindings))
+                result = "false";
+            await view.ExecuteScriptAsync($"window.finishPracticeInput?.({id},{result})");
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         { /* Foreground process or page may close between the input and dispatch. */ }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
-        { _inputError = "Could not refresh available checkpoints. Try again. " + ex.Message; await PublishInputsAsync(); }
     }
 
     private void WheelPressed(WheelBinding button)

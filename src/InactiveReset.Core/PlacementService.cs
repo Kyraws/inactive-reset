@@ -267,8 +267,11 @@ public sealed class PlacementService(GameSession session)
         PlacementPlan plan, string offsetDirectory, LmuSessionClient menu,
         Action<PlacementProgress>? progress = null, CancellationToken cancellation = default,
         bool clearPitFlag = true, int? setSector = LapValidityController.LastSector,
-        TyreResetOptions? tyreOptions = null, bool restoreSpeed = false)
+        TyreResetOptions? tyreOptions = null, bool restoreSpeed = false, TyreResetPreparation? prepared = null, TeleportHeat? heat = null)
     {
+        if (prepared is not null && tyreOptions is not null) throw new GateException("Tyres are already prepared.");
+        heat?.RequireBuild(_session.ExecutableSha256);
+        var standingHeat = !restoreSpeed && heat is not null ? new TeleportHeatPlan(_session, offsetDirectory, heat) : null;
         using var tyres = tyreOptions is null ? null : new TyreResetPreparation(_session, offsetDirectory, tyreOptions, menu, cancellation);
         var slot = plan.Live.Container.SlotIndex;
         var reader = new LiveStateReader(_session);
@@ -290,14 +293,15 @@ public sealed class PlacementService(GameSession session)
                 RollingMotion.WaitForGarageHandoff(_session, plan.Checkpoint, offsetDirectory, menu, SameContext,
                     message => progress?.Invoke(new(PlacementPhase.Restoring, message)), cancellation);
                 return DirectReset.Restore(_session, plan.Checkpoint, offsetDirectory, menu, true,
-                    message => progress?.Invoke(new(PlacementPhase.Restoring, message)), cancellation).Motion
+                    message => progress?.Invoke(new(PlacementPhase.Restoring, message)), cancellation, heat).Motion
                     ?? throw new GateException("Reset completed without verified speed and gear restoration.");
             }
             finally { brakeHold?.Restore(); }
         }
 
         return PlacePrepared(plan, progress, cancellation: cancellation, clearPitFlag: clearPitFlag,
-            setSector: setSector, tyres: tyres, restoreMotion: restoreSpeed ? RestoreMotion : null);
+            setSector: setSector, tyres: prepared ?? tyres, restoreMotion: restoreSpeed ? RestoreMotion : null,
+            heat: heat, applyHeat: standingHeat is null ? null : () => standingHeat.ApplyAfterDrive(slot, offsetDirectory, menu, SameContext, cancellation));
     }
 
     /// <summary>
@@ -329,7 +333,7 @@ public sealed class PlacementService(GameSession session)
         bool clearPitFlag = true,
         int? setSector = LapValidityController.LastSector,
         TyreResetPreparation? tyres = null,
-        Func<RollingMotionResult>? restoreMotion = null)
+        Func<RollingMotionResult>? restoreMotion = null, Action? applyHeat = null, TeleportHeat? heat = null)
     {
         if (cancellation.IsCancellationRequested)
             return Failed("cancelled before placement; nothing was written", progress, cancelled: true);
@@ -377,7 +381,7 @@ public sealed class PlacementService(GameSession session)
             return Failed("the car is not parked under Ai - return to the garage first", progress);
         }
         if (!SameSession()) return Failed("the placement session changed; make a new plan", progress);
-        tyres?.Stage();
+        tyres?.Stage(_session);
 
         // Rule restoration outlives the spot transaction: wait for pit clearing
         // or a garage return before re-enabling the saved rule value.
@@ -431,11 +435,23 @@ public sealed class PlacementService(GameSession session)
                 "; spot bytes and Flag Rules were restored", progress, cancellation.IsCancellationRequested);
         }
 
-        // Sample arrival HERE, before any settle delay: afterwards the driver has
-        // control and may legally move, which would make gear and motion state
-        // meaningless as assertions about what the engine produced.
         tyres?.ObserveDrive();
-        var arrival = reader.ReadArrival(slot);
+        // Control can flip while the cached pose and motion still describe the garage.
+        var arrival = new ArrivalState();
+        var observation = Stopwatch.StartNew();
+        try
+        {
+            while (observation.ElapsedMilliseconds < 50 && SameSession())
+            {
+                if (ArrivalCheck.AtDestination(ReadAchievedPosition(slot), plan.Target.RestPosition))
+                {
+                    arrival = reader.ReadArrival(slot);
+                    break;
+                }
+                Thread.SpinWait(2500);
+            }
+        }
+        catch (MemoryAccessException) { /* Unverified arrival must not interrupt cleanup. */ }
 
         Report(progress, PlacementPhase.Settling, "placed - letting the car settle");
         Thread.Sleep(400);
@@ -448,8 +464,17 @@ public sealed class PlacementService(GameSession session)
         if (reader.ReadControlOwner(slot) != 0)
             return Failed("returned to the garage before settling; original values restored", progress);
 
-        var tyreReset = tyres?.AfterDrive();
+        var tyreReset = tyres?.AfterDrive(heat);
         if (tyreReset is not null) Report(progress, PlacementPhase.Settling, tyreReset.Message);
+        if (applyHeat is not null)
+        {
+            try { applyHeat(); }
+            catch (Exception ex)
+            {
+                tyreReset = new(false, "Teleport tyre or brake update failed: " + ex.Message);
+                Report(progress, PlacementPhase.Restoring, tyreReset.Message);
+            }
+        }
         var achieved = ReadAchievedPosition(slot);
         var dx = achieved.X - plan.Target.RestPosition.X;
         var dy = achieved.Y - plan.Target.RestPosition.Y;

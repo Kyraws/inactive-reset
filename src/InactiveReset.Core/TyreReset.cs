@@ -5,6 +5,8 @@ using System.Text.Json.Nodes;
 
 namespace InactiveReset.Core;
 
+internal sealed class SurfaceTemperatureMismatch(string message) : GateException(message);
+
 public sealed record TyreWheelOptions(double ConditionPercent = 100, double? TemperatureCelsius = null)
 {
     public void Validate()
@@ -79,6 +81,7 @@ public sealed class TyreResetPreparation : IDisposable
     private readonly LmuSessionClient _menu;
     private readonly CancellationToken _cancellation;
     private bool _driveObserved;
+    private bool _staged;
 
     public TyreResetPreparation(GameSession session, string offsetDirectory, TyreResetOptions options,
         LmuSessionClient menu, CancellationToken cancellation = default)
@@ -88,22 +91,7 @@ public sealed class TyreResetPreparation : IDisposable
         _menu = menu;
         _cancellation = cancellation;
         if (!session.Memory.CanWrite) throw new GateException("tyre reset requires a write-capable attachment");
-        using var document = JsonDocument.Parse(AutomaticTyreOffsets.Load(session, offsetDirectory).ToJsonString());
-        var root = document.RootElement;
-        if (!string.Equals(root.GetProperty("executableSha256").GetString(),
-            session.ExecutableSha256, StringComparison.OrdinalIgnoreCase))
-            throw new GateException("tyre reset profile belongs to another game build");
-        var reset = root.GetProperty("reset");
-        foreach (var probe in reset.GetProperty("probes").EnumerateArray())
-        {
-            var bytes = Convert.FromHexString(probe.GetProperty("bytes").GetString()!);
-            if (!session.Memory.ReadBytes(session.ModuleBase + Hex(probe.GetProperty("rva")), bytes.Length)
-                .AsSpan().SequenceEqual(bytes)) throw new GateException("tyre initializer code probe changed");
-        }
-        _offsets = reset.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String)
-            .ToDictionary(p => p.Name, p => Hex(p.Value));
-        _offsets["physicsPointerOffset"] = Hex(root.GetProperty("physicsPointerOffset"));
-        _temperatures = reset.GetProperty("temperatureOffsets").EnumerateArray().Select(Hex).ToArray();
+        (_offsets, _temperatures) = LoadLayout(session, offsetDirectory);
         var reader = new LiveStateReader(session);
         _slot = reader.ResolveSlotIndex();
         if (reader.ReadControlOwner(_slot) != 1) throw new GateException("return to the garage before preparing tyres");
@@ -141,13 +129,19 @@ public sealed class TyreResetPreparation : IDisposable
             () => SameContext(), () => reader.ReadControlOwner(_slot) == 0);
     }
 
-    public void Stage()
+    public void Stage() => Stage(_session);
+
+    internal void Stage(GameSession session)
     {
+        if (session != _session || _driveObserved) throw new GateException("Tyre preparation belongs to another departure.");
         if (new LiveStateReader(_session).ReadControlOwner(_slot) != 1)
             throw new GateException("Drive was pressed before the tyres were prepared");
         var garage = _menu.GarageTyresAsync(_cancellation).GetAwaiter().GetResult();
         RequireFittedGarageTyres(garage, _wheelOptions, _tyres.Select(t => t.Index).ToArray());
+        CheckContext();
+        if (_staged) return;
         _transaction.Stage();
+        _staged = true;
     }
 
     internal static void RequireFittedGarageTyres(JsonObject garage, IReadOnlyList<TyreWheelOptions> options,
@@ -183,7 +177,7 @@ public sealed class TyreResetPreparation : IDisposable
 
     public void CheckContext() => RequireSameContext();
 
-    public TyreResetResult AfterDrive()
+    public TyreResetResult AfterDrive(TeleportHeat? teleport = null)
     {
         ObserveDrive();
         try
@@ -197,18 +191,21 @@ public sealed class TyreResetPreparation : IDisposable
                 Thread.Sleep(20);
             }
             RequireSameContext();
-            if (_wheelOptions.Any(w => w.TemperatureCelsius is not null)) SetTemperature();
+            // The paused teleport applies its own targets after the garage handoff.
+            var departure = _wheelOptions.Select((wheel, i) => teleport?.Tyres[i] is null
+                ? wheel : wheel with { TemperatureCelsius = null }).ToArray();
+            if (departure.Any(w => w.TemperatureCelsius is not null)) SetTemperature(departure);
             using var telemetry = new SharedMemoryReader(_telemetryOffsets);
             Thread.Sleep(100);
             var state = telemetry.Read()?.Tyres ?? throw new GateException("tyre telemetry disappeared after Drive");
             var wheels = new[] { state.FrontLeft, state.FrontRight, state.RearLeft, state.RearRight };
             var labels = new[] { "FL", "FR", "RL", "RR" };
             for (var i = 0; i < 4; i++)
-                if (!RequestedTyreMatches(wheels[i], _wheelOptions[i]))
+                if (!RequestedTyreMatches(wheels[i], departure[i]))
                     throw new GateException($"{labels[i]} tyre did not match the request. " +
                         $"Condition {wheels[i].WearRaw * 100:F1}% (requested {_wheelOptions[i].ConditionPercent:G}%), " +
                         $"carcass {wheels[i].CarcassCelsius:F1} °C, flat {wheels[i].Flat}, detached {wheels[i].Detached}.");
-            return new(true, "fitted tyres verified: " + string.Join("; ", _wheelOptions.Select((w, i) =>
+            return new(true, "fitted tyres verified: " + string.Join("; ", departure.Select((w, i) =>
                 $"{labels[i]} {w.ConditionPercent:G}% / " + (w.TemperatureCelsius is { } t ? $"{t:G} °C initial" : "game temperature"))));
         }
         catch (Exception ex) when (ex is GateException or MemoryAccessException)
@@ -217,52 +214,100 @@ public sealed class TyreResetPreparation : IDisposable
         }
     }
 
-    private void SetTemperature()
+    internal static (Dictionary<string, ulong> Offsets, ulong[] Channels) LoadLayout(GameSession session, string offsetDirectory)
     {
-        var vehicle = _session.Offsets.Containers.ContainerAddress(_session.ModuleBase, _slot)
-            + _session.Offsets.Containers.VehicleDelta;
-        var physics = _session.Memory.ReadUInt64(vehicle + O("physicsPointerOffset"));
-        if (physics == 0) throw new GateException("player tyre physics is not initialized");
-        using (var telemetry = new SharedMemoryReader(_telemetryOffsets))
+        using var document = JsonDocument.Parse(AutomaticTyreOffsets.Load(session, offsetDirectory).ToJsonString());
+        var root = document.RootElement;
+        if (!string.Equals(root.GetProperty("executableSha256").GetString(),
+            session.ExecutableSha256, StringComparison.OrdinalIgnoreCase))
+            throw new GateException("tyre reset profile belongs to another game build");
+        var reset = root.GetProperty("reset");
+        foreach (var probe in reset.GetProperty("probes").EnumerateArray())
         {
-            var state = telemetry.Read()?.Tyres ?? throw new GateException("no telemetry to validate the discovered thermal layout");
-            var fitted = new[] { state.FrontLeft, state.FrontRight, state.RearLeft, state.RearRight };
-            for (var i = 0; i < 4; i++)
+            var bytes = Convert.FromHexString(probe.GetProperty("bytes").GetString()!);
+            if (!session.Memory.ReadBytes(session.ModuleBase + Hex(probe.GetProperty("rva")), bytes.Length)
+                .AsSpan().SequenceEqual(bytes)) throw new GateException("tyre initializer code probe changed");
+        }
+        var offsets = reset.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String)
+            .ToDictionary(p => p.Name, p => Hex(p.Value));
+        offsets["physicsPointerOffset"] = Hex(root.GetProperty("physicsPointerOffset"));
+        var channels = reset.GetProperty("temperatureOffsets").EnumerateArray().Select(Hex).ToArray();
+        return (offsets, channels);
+    }
+
+    internal static void RequireTemperatureAgreement(int wheel, int channel, double sdk, double live)
+    {
+        var difference = Math.Abs(live - sdk);
+        if (double.IsFinite(live) && double.IsFinite(sdk) && difference <= 2) return;
+        string[] wheels = ["FL", "FR", "RL", "RR"];
+        string[] channels = ["carcass", "inner left", "inner centre", "inner right", "surface left", "surface centre", "surface right"];
+        var message = FormattableString.Invariant(
+            $"Temperature writes refused. {wheels[wheel]} {channels[channel]} SDK {sdk:F3} °C, physics {live:F3} °C, difference {difference:F3} °C (limit 2 °C).");
+        if (channel >= 4 && double.IsFinite(difference)) throw new SurfaceTemperatureMismatch(message);
+        throw new GateException(message);
+    }
+
+    internal static bool CheckTemperatures(GameSession session, ulong physics, Dictionary<string, ulong> offsets,
+        ulong[] channels, TyreState? telemetry, bool synchronizing)
+    {
+        var state = telemetry ?? throw new GateException("no telemetry to validate the discovered thermal layout");
+        var fitted = new[] { state.FrontLeft, state.FrontRight, state.RearLeft, state.RearRight };
+        for (var i = 0; i < 4; i++)
+        {
+            var wheel = fitted[i];
+            var observed = new[] { wheel.CarcassCelsius, wheel.InnerLayerCelsius.Left, wheel.InnerLayerCelsius.Centre,
+                wheel.InnerLayerCelsius.Right, wheel.SurfaceCelsius.Left, wheel.SurfaceCelsius.Centre, wheel.SurfaceCelsius.Right };
+            for (var channel = 0; channel < observed.Length; channel++)
             {
-                var wheel = fitted[i];
-                var observed = new[] { wheel.CarcassCelsius, wheel.InnerLayerCelsius.Left, wheel.InnerLayerCelsius.Centre,
-                    wheel.InnerLayerCelsius.Right, wheel.SurfaceCelsius.Left, wheel.SurfaceCelsius.Centre, wheel.SurfaceCelsius.Right };
-                for (var channel = 0; channel < observed.Length; channel++)
-                {
-                    var live = BitConverter.ToDouble(_session.Memory.ReadBytes(physics + (ulong)i * O("wheelStride") + _temperatures[channel], 8)) - 273.15;
-                    if (!double.IsFinite(live) || !double.IsFinite(observed[channel]) || Math.Abs(live - observed[channel]) > 2)
-                        throw new GateException("discovered tyre temperature layout disagrees with live telemetry; temperature writes refused");
-                }
+                var live = BitConverter.ToDouble(session.Memory.ReadBytes(physics + (ulong)i * offsets["wheelStride"] + channels[channel], 8)) - 273.15;
+                if (!synchronizing) RequireTemperatureAgreement(i, channel, observed[channel], live);
+                else if (!(Math.Abs(live - observed[channel]) <= .001)) return false;
             }
         }
+        return true;
+    }
+
+    internal static (List<(ulong Address, byte[] Payload)> Targets, List<(ulong Address, ulong Tyre)> Models)
+        TemperatureTargets(GameSession session, ulong physics, Dictionary<string, ulong> offsets, ulong[] channels,
+            double?[] temperatures, TyreState? telemetry, bool validateTelemetry = true)
+    {
+        ulong O(string name) => offsets[name];
+        if (validateTelemetry) CheckTemperatures(session, physics, offsets, channels, telemetry, synchronizing: false);
         var targets = new List<(ulong Address, byte[] Payload)>();
         var models = new List<(ulong Address, ulong Tyre)>();
         for (var i = 0; i < 4; i++)
         {
-            if (_wheelOptions[i].TemperatureCelsius is not { } celsius) continue;
+            if (temperatures[i] is not { } celsius) continue;
             var kelvin = BitConverter.GetBytes(celsius + 273.15);
             var layers = new byte[40];
             for (var layer = 0; layer < 5; layer++) kelvin.CopyTo(layers, layer * 8);
             var wheel = physics + (ulong)i * O("wheelStride");
             var tyreAddress = wheel + O("tyrePointerOffset");
-            var tyre = _session.Memory.ReadUInt64(tyreAddress);
+            var tyre = session.Memory.ReadUInt64(tyreAddress);
             if (tyre == 0) throw new GateException("a detailed tyre model is missing");
             models.Add((tyreAddress, tyre));
-            var count = _session.Memory.ReadInt32(tyre + O("thermalNodesCountOffset"));
+            var count = session.Memory.ReadInt32(tyre + O("thermalNodesCountOffset"));
             if (count is <= 0 or > 4096) throw new GateException("invalid tyre thermal node count");
-            var table = _session.Memory.ReadUInt64(tyre + O("thermalNodesTableOffset"));
+            var table = session.Memory.ReadUInt64(tyre + O("thermalNodesTableOffset"));
             if (table == 0) throw new GateException("tyre thermal node table is missing");
-            var pointers = _session.Memory.ReadBytes(table, count * 8);
+            var pointers = session.Memory.ReadBytes(table, count * 8);
             for (var node = 0; node < count; node++)
                 targets.Add((BitConverter.ToUInt64(pointers, node * 8), layers));
             targets.Add((tyre + O("tyreBulkTemperatureOffset"), kelvin));
-            foreach (var offset in _temperatures) targets.Add((wheel + offset, kelvin));
+            foreach (var offset in channels) targets.Add((wheel + offset, kelvin));
         }
+        return (targets, models);
+    }
+
+    private void SetTemperature(TyreWheelOptions[] departure)
+    {
+        var vehicle = _session.Offsets.Containers.ContainerAddress(_session.ModuleBase, _slot)
+            + _session.Offsets.Containers.VehicleDelta;
+        var physics = _session.Memory.ReadUInt64(vehicle + O("physicsPointerOffset"));
+        if (physics == 0) throw new GateException("player tyre physics is not initialized");
+        using var telemetry = new SharedMemoryReader(_telemetryOffsets);
+        var (targets, models) = TemperatureTargets(_session, physics, _offsets, _temperatures,
+            departure.Select(w => w.TemperatureCelsius).ToArray(), telemetry.Read()?.Tyres);
         foreach (var target in targets) _session.Memory.RequireWritableDataPage(target.Address, target.Payload.Length);
         RequireSameContext();
         if (_session.Memory.ReadUInt64(vehicle + O("physicsPointerOffset")) != physics ||

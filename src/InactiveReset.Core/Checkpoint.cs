@@ -23,6 +23,7 @@ public sealed class Checkpoint
     public double? CapturedSimulationTime { get; init; }
     public float LapDistance { get; init; }
     public int Gear { get; init; }
+    public TyreWear? Wear { get; init; }
     public TyreState? Tyres { get; init; }
     public Vec3? LocalVelocityMetresPerSecond { get; init; }
     public double? SpeedKmh => LocalVelocityMetresPerSecond is { } v
@@ -83,6 +84,7 @@ public sealed class Checkpoint
                 && (motion.TryGetProperty("local_velocity_mps", out var velocity)
                     || motion.TryGetProperty("local_velocity", out velocity))
                 ? MotionCapture.Validate(ReadVec(velocity)) : null,
+            Wear = TyreWear.Load(root),
             Tyres = root.TryGetProperty("tyres", out var tyres)
                 ? tyres.Deserialize<TyreState>(TyreState.JsonOptions) : null,
         };

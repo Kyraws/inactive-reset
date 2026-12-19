@@ -14,7 +14,7 @@ const pointNames = {START:'Start',NODE_25:'25%',NODE_50:'50%',NODE_75:'75%',FINI
 const stagesEnabled = () => Object.keys(SESSION_NAMES).filter(stage=>setup?.amounts[stage]>0);
 
 function stageSwitches(){
-  return `<div class="stage-switches">${Object.entries(SESSION_NAMES).map(([stage,name])=>`<label class="binary-control stage-switch">${sessionAmountInput(stage,name)}<span>${name}</span><small>${setup.amounts[stage]&&setup.settings[lengthKey[stage]] ? escapeHtml(stage==='RACE'?raceLengthSummary():setup.settings[lengthKey[stage]].currentValue+' min') : ''}</small></label>`).join('')}</div>`;
+  return `<div class="stage-switches">${Object.entries(SESSION_NAMES).map(([stage,name])=>`<label class="binary-control stage-switch">${sessionAmountInput(stage,name)}<span>${name}</span><small>${setup.amounts[stage]&&setup.settings[lengthKey[stage]] ? escapeHtml(stage==='RACE'?raceLengthSummary():settingDisplay(lengthKey[stage],setup.settings[lengthKey[stage]].currentValue)) : ''}</small></label>`).join('')}</div>`;
 }
 function forecasts(enabled){
   const pending = builderEdits.get('weatherPreset:'+weatherSession)?.preset;
@@ -61,7 +61,7 @@ function renderCircuitDetail(){
   if(circuitCardCatalog!==catalog||!body.querySelector('.circuit-cards')){
     body.innerHTML=`<div class="circuit-cards" role="group" aria-label="Circuits">${[...circuits.keys()].sort().map(name=>{
       const options=circuits.get(name), track=options.find(t=>t.owned)||options[0];
-      return `<button class="button circuit-card" data-preview-circuit="${escapeHtml(name)}">${circuitPhoto(track,true)}<strong>${escapeHtml(name)}</strong></button>`;
+      return `<button class="button circuit-card" data-preview-circuit="${escapeHtml(name)}" ${track.owned?`data-track="${escapeHtml(track.id)}"`:''}>${circuitPhoto(track,true)}<strong>${escapeHtml(name)}</strong></button>`;
     }).join('')}</div><section class="circuit-layouts"><h3></h3><div class="circuit-layout-row" role="group" aria-label="Circuit layouts"></div><div class="circuit-tools"></div></section>`;
     circuitCardCatalog=catalog;
     detailMarkup='';
@@ -78,7 +78,7 @@ function renderCircuitDetail(){
     button.setAttribute('aria-pressed',String(button.dataset.track===selected?.id));
   body.querySelector('.circuit-layouts h3').textContent=venue?`${venue} layouts`:'Layouts';
   const tools=body.querySelector('.circuit-tools');
-  const toolsMarkup=(layouts.some(track=>track.id===selected?.id)?`<button class="icon-button" data-fav-track="${escapeHtml(selected.id)}" aria-label="Favourite current layout">${labPreferences.tracks.includes(selected.id)?'★':'☆'}</button><button class="button quiet" data-dialog="defaultsDialog">Use LMU circuit defaults</button>`:'')+
+  const toolsMarkup=(layouts.some(track=>track.id===selected?.id)?`<button class="icon-button" data-fav-track="${escapeHtml(selected.id)}" aria-label="Favourite current layout">${labPreferences.tracks.includes(selected.id)?'★':'☆'}</button>`:'')+
     favourites.map(track=>`<button class="button quiet" data-track="${escapeHtml(track.id)}" aria-label="Favourite layout: ${escapeHtml(trackDisplay(track))}">${escapeHtml(trackDisplay(track))}</button>`).join('');
   if(tools.dataset.markup!==toolsMarkup){
     tools.innerHTML=toolsMarkup;
@@ -317,8 +317,11 @@ renderLibrary=function(){
       `<button class="icon-button" data-fav-checkpoint="${key}" aria-label="Favourite ${name}">${labPreferences.checkpoints.includes(c.id)?'★':'☆'}</button>`);
   }).join('') || '<p class="empty-note">No matching named checkpoints. Save a Quick capture as named in Practice tools, or capture with a name.</p>';
   renderCheckpointRows($('checkpointCards'), rows);
-  const matching=preview&&normalizeTrack(preview.track)===normalizeTrack(labState?.session?.track);
-  $('libraryPreview').innerHTML=preview?`<h2>${escapeHtml(preview.name)}</h2><p>${escapeHtml(practiceVehicleModel(preview))}</p><div class="checkpoint-stats"><span>${Number.isFinite(preview.speedKmh)?preview.speedKmh.toFixed(1)+' km/h':'Unknown speed'}</span><span>Gear ${preview.gear??'—'}</span><span>${Math.round(preview.lapDistance||0)} m</span></div>${matching?'':'<p class="small-note">Load this checkpoint’s track to select it as a teleport destination.</p>'}<div class="button-group"><button class="button primary" data-map-checkpoint="${escapeHtml(preview.id)}" ${!matching||labState?.busy?'disabled':''}>${active===preview.id?'Selected destination':'Select checkpoint'}</button><button class="button quiet" data-checkpoint-action="rename" data-id="${escapeHtml(preview.id)}">Rename</button><button class="button critical" data-checkpoint-action="delete" data-id="${escapeHtml(preview.id)}">Delete</button></div>`:'<p class="empty-note">Select a checkpoint to inspect it.</p>';
+  const matching=preview&&visibleCheckpoints.some(c=>c.id===preview.id);
+  const selectionHint=preview && preview.track.toLowerCase()===labState?.session?.track.toLowerCase()
+    ? 'Turn on All Cars in Practice to select this checkpoint.'
+    : 'Load this checkpoint?s track to select it as a teleport destination.';
+  $('libraryPreview').innerHTML=preview?`<h2>${escapeHtml(preview.name)}</h2><p>${escapeHtml(practiceVehicleModel(preview))}</p><div class="checkpoint-stats"><span>${Number.isFinite(preview.speedKmh)?preview.speedKmh.toFixed(1)+' km/h':'Unknown speed'}</span><span>Gear ${preview.gear??'—'}</span><span>${Math.round(preview.lapDistance||0)} m</span></div>${matching?'':'<p class="small-note">'+selectionHint+'</p>'}<div class="button-group"><button class="button primary" data-map-checkpoint="${escapeHtml(preview.id)}" ${!matching||destinationLocked(labState)?'disabled':''}>${active===preview.id?'Selected destination':'Select checkpoint'}</button><button class="button quiet" data-checkpoint-action="rename" data-id="${escapeHtml(preview.id)}">Rename</button><button class="button critical" data-checkpoint-action="delete" data-id="${escapeHtml(preview.id)}">Delete</button></div>`:'<p class="empty-note">Select a checkpoint to inspect it.</p>';
   const available=circuitLayouts(libraryTrack),mapped=mappedLayout(libraryTrack,available);
   $('mapLayout').innerHTML=`<option value="">${available.length?'Choose exact layout…':'No layouts available'}</option>`+available.sort((a,b)=>layoutName(a).localeCompare(layoutName(b))).map(t=>option(t.id,layoutName(t),t.id===mapped)).join('');
   $('mapLayout').disabled=!available.length;
@@ -332,15 +335,22 @@ function renderPracticeManagement() {
   if (!$('quickList')) return;
   const s = destinationState, active = $('cp').value, busy = !!s.busy;
   for (const [id,quick] of [['quickList',true],['destinationList',false]]) {
-    const list = visibleCheckpoints.filter(point => !!point.quick === quick);
+    const list = quick ? quickDestinations : savedDestinations;
     const rows = list.map(point => {
       const key = escapeHtml(point.id), name = escapeHtml(point.name), selected = point.id === active;
+      const motion = rollingDetails(point);
+      const details = motion ? escapeHtml(motion) : '<span class="standing-only">Standing only</span>';
       return checkpointEntry('checkpoint-row', `data-selected="${selected}"`,
-        `<button class="checkpoint-choice destination-option" data-map-checkpoint="${key}" aria-pressed="${selected}" ${busy?'disabled':''}><strong>${name}</strong><small>${Math.round(point.lapDistance)} m</small></button>`,
+        `<button class="checkpoint-choice destination-option" data-map-checkpoint="${key}" aria-pressed="${selected}" ${destinationLocked(s)?'disabled':''}><strong>${point.number}. ${name}</strong><small>${Math.round(point.lapDistance)} m &middot; ${details}</small></button>`,
         `<button class="button row-action" data-checkpoint-action="${quick?'copy':'delete'}" data-id="${key}" aria-label="${quick?'Save a copy of':'Delete'} ${name}" ${busy||checkpointMutation?'disabled':''}>${quick?'+':'−'}</button>`);
     }).join('') || '<p class="small-note">No captures for this layout'+(quick?' and car':'')+'.</p>';
-    renderCheckpointRows($(id), rows);
+    const container = $(id);
+    if (container.dataset.rows !== rows) {
+      renderCheckpointRows(container, rows);
+      container.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
+    }
   }
+  $('savedFilter').disabled = destinationLocked(s) || placementSubmitting;
   $('practiceUndo').hidden = !checkpointUndoToken;
   $('clearQuickButton').disabled = busy || !visibleCheckpoints.some(point=>eligibleQuick(point));
   updateLapGuards();
@@ -385,7 +395,7 @@ function renderPracticeMap() {
   element.innerHTML = `<svg viewBox="0 0 600 340" role="img" aria-label="Circuit map with checkpoint positions and recorded lap">
     <polygon class="map-road-shadow" points="${path(road.filter(p=>p.type===0))}"/><polygon class="map-road" fill="none" points="${path(road.filter(p=>p.type===0))}"/>
     <polyline class="map-pit" points="${path(road.filter(p=>p.type===1))}"/><polyline class="recorded-line" points="${path(frames)}"/>
-    ${pins.map((p,i)=>`<g class="combined-pin ${p.quick?'quick-pin':'saved-pin'} ${$('cp').value===p.id?'selected':''}" transform="translate(${project(p).join(' ')})"><title>${escapeHtml(p.name)}</title><circle r="10"/><text y="4" text-anchor="middle">${i+1}</text></g>`).join('')}
+    ${pins.map(p=>`<g class="combined-pin ${p.quick?'quick-pin':'saved-pin'} ${$('cp').value===p.id?'selected':''}" transform="translate(${project(p).join(' ')})"><title>${escapeHtml(p.name)}</title><circle r="10"/><text y="4" text-anchor="middle">${p.number}</text></g>`).join('')}
     <circle class="recorded-marker" r="9" visibility="hidden"/></svg>`;
   moveRecordedMarker(element.querySelector('.recorded-marker'));
   practiceMapTargets = practiceMapTargets.map(p=>({...p, xy:project(p)}));
@@ -400,7 +410,7 @@ function closeNearbyTargets(restore = false) {
 
 $('practiceMapStage').tabIndex = -1;
 $('practiceMap').addEventListener('click', event => {
-  if (destinationState.busy || placementSubmitting) return;
+  if (destinationLocked(destinationState) || placementSubmitting) return;
   const svg = event.target.closest('svg');
   if (!svg) return;
   const matrix = svg.getScreenCTM(), click = new DOMPoint(event.clientX,event.clientY);
@@ -441,7 +451,7 @@ $('practiceMap').addEventListener('click', event => {
 document.addEventListener('click',event=>{if(!event.target.closest('#practiceMapStage'))closeNearbyTargets();});
 document.addEventListener('keydown',event=>{if(event.key==='Escape')closeNearbyTargets(true);});
 function selectMapCheckpoint(id){
-  if(labState?.busy||placementSubmitting)return;
+  if(destinationLocked(labState)||placementSubmitting)return;
   const cp=visibleCheckpoints.find(c=>c.id===id);
   if(!cp||normalizeTrack(cp.track)!==normalizeTrack(labState?.session?.track)){notify('Load the checkpoint’s track before selecting it.',true);return;}
   $('cp').value=id;updateDestination();renderCheckpoints(labState);if(labPage!=='practice')setPage('practice');
@@ -685,6 +695,13 @@ request('/api/track-maps').then(result=>{
   if(labPage==='library')renderLibrary();
   if(labPage==='practice')renderPracticeManagement();
 }).catch(()=>{});
+const savedFilter = $('savedFilter');
+savedFilter.checked = practicePreferences.showOtherCars !== false;
+savedFilter.addEventListener('change', () => {
+  practicePreferences.showOtherCars = savedFilter.checked;
+  renderCheckpoints(destinationState);
+  savePracticePreferences();
+});
 const voicePreference = $('practiceVoice');
 voicePreference.checked = localStorage.getItem('practice-voice') === 'on';
 voicePreference.addEventListener('change', () => {
@@ -692,18 +709,18 @@ voicePreference.addEventListener('change', () => {
   if (!voicePreference.checked) globalThis.speechSynthesis?.cancel();
 });
 for (const wheel of TYRE_WHEELS) {
-  for (const [field,min,max,unit] of [['Condition',0,100,'%'],['Temperature',0,150,'°C']]) {
+  for (const [field,min,max,unit] of [['Condition',0,100,'%'],['Temperature',0,150,'°C'],['Brake',10,1000,'°C']]) {
     const input = $('tyre'+field+wheel);
     input.addEventListener('input', updateTyreSettings);
     input.addEventListener('change', () => {
       const raw = input.value;
       const adjustment = $('tyreAdjustment');
+      if(field!=='Condition'&&Number(raw)===0){input.value='';updateTyreSettings();return;}
       if (raw !== '' && (Number(raw) < min || Number(raw) > max)) {
         const value = Math.min(max, Math.max(min, Number(raw)));
         input.value = value;
-        adjustment.textContent = wheel + ' ' + field.toLowerCase() + ' adjusted to ' + (field==='Temperature' && value===0 ? 'Game' : value+unit) + '.';
+        adjustment.textContent = wheel + ' ' + field.toLowerCase() + ' adjusted to ' + (field==='Temperature' && value===0 ? 'Captured' : value+unit) + '.';
       }
-      if (field==='Temperature' && input.value === '0') input.value = '';
       updateTyreSettings();
     });
   }
@@ -743,12 +760,15 @@ const builderBounds = (field,min,max) => [
 ];
 const CONTROL_RANGES = {
   SESSSET_AI_Strength:[75,105], SESSSET_Damage_Multi:[0,100],
-  SESSSET_race_timescale:[-1,60], SESSSET_Grid_Position:[0,null],
+  SESSSET_race_timescale:[0,60], SESSSET_Grid_Position:[0,null],
+  SESSSET_force_formation:[0,15], SESSSET_tires_available_in_garage:[4,100],
   SESSSET_recon_pit_closed:[30,900], SESSSET_recon_pit_open:[30,900],
-  WNV_TEMPERATURE:[-20,60], WNV_RAIN_CHANCE:[0,100], WNV_HUMIDITY:[0,100], WNV_WINDSPEED:[0,100]
+  WNV_TEMPERATURE:[5,40], WNV_RAIN_CHANCE:[0,100], WNV_HUMIDITY:[0,100], WNV_WINDSPEED:[0,200]
 };
 function controlRange(key,field){
   if(key===RACE_MINUTES)return [1,2000];
+  if(key===RACE_MODE)return [-2,3];
+  if(key.startsWith('SESSSET_realroad_timescale_'))return [-1,15];
   const step=field.stepValue>0?field.stepValue:1;
   const choices=SETTING_CHOICES[key];
   const numeric=NUMERIC.has(key)||CONTROL_RANGES[key]||Number.isFinite(field.minValue);
@@ -760,11 +780,29 @@ function controlRange(key,field){
 }
 function builderSettingControl(key,field,action='setting',extra={},strengthId=''){
   const title=escapeHtml(label(key)), body={action,key,...extra}, data=keyData(body);
+  if(field.numStepsTotal===0)return '<output>'+escapeHtml(field.stringValue||String(field.currentValue))+' (fixed)</output>';
+  if(key.startsWith('SESSSET_realroad_timescale_')||key==='SESSSET_race_timescale'){
+    const [min,max]=controlRange(key,field);
+    const options=[];
+    for(let n=min;n<=max;n++)options.push(option(n,settingDisplay(key,n),n===field.currentValue));
+    if(!Number.isInteger(field.currentValue)||field.currentValue<min||field.currentValue>max)
+      options.unshift(option(field.currentValue,field.stringValue||settingDisplay(key,field.currentValue),true,true));
+    return `<select class="setting-choice" aria-label="${title}" data-builder-choice="${data}">${options.join('')}</select>`;
+  }
+  const wet=wetnessIndex(key,field.stringValue);
+  if(wet>=0)return `<select class="setting-choice" aria-label="${title}" data-builder-choice="${data}">${WETNESS.map((name,index)=>option(index,name,index===wet)).join('')}</select>`;
   const legacyRace=key===RACE_MINUTES&&setup.settings[RACE_MODE]?.currentValue!==TIMED_RACE;
-  const value=legacyRace?'':field.currentValue, choices=SETTING_CHOICES[key];
+  const value=legacyRace?'':field.stepValue<1?Number(field.currentValue.toFixed(5)):field.currentValue, choices=SETTING_CHOICES[key];
   if(choices){
     const [min,max]=controlRange(key,field);
-    return `<select class="setting-choice" aria-label="${title}" data-builder-choice="${data}">${choices[value]?'':option(value,field.stringValue||'Current LMU option',true,true)}${choices.map((name,index)=>index>=min&&index<=max?option(index,name,index===value):'').join('')}</select>`;
+    const options=Object.entries(choices).map(([index,name])=>{
+      if(index<min||index>max)return '';
+      const selected=Number(index)===value;
+      if(choices===GRIP&&selected&&field.stringValue?.startsWith('User:'))name=field.stringValue;
+      return option(index,name,selected);
+    });
+    if(!choices[value])options.unshift(option(value,field.stringValue||'Current LMU option',true,true));
+    return `<select class="setting-choice" aria-label="${title}" data-builder-choice="${data}">${options.join('')}</select>`;
   }
   if(!NUMERIC.has(key)&&!CONTROL_RANGES[key]&&!Number.isFinite(field.minValue))return stepper(key,field,action,extra);
   const [min,max]=controlRange(key,field), step=key!==RACE_MINUTES&&field.stepValue>0?field.stepValue:1,unit=settingUnit(key);
@@ -776,6 +814,10 @@ function draftControlField({action,key,session,node}){
   return action==='weather'?builderDraft?.weather[session]?.[node]?.[key]:builderDraft?.settings[key];
 }
 function setDraftControl(body,value){
+  if(wetnessIndex(body.key,draftControlField(body)?.stringValue)>=0&&WETNESS[value]){
+    editBuilder({...body,value,display:WETNESS[value]});
+    return value;
+  }
   const field=draftControlField(body);
   const race=body.key===RACE_MINUTES;
   if(!field||!Number.isFinite(value)||!builderEditReady())return race&&builderDraft?.settings[RACE_MODE]?.currentValue!==TIMED_RACE?'':field?.currentValue;
@@ -828,7 +870,7 @@ function draftValue(key,value) {
   if (!builderEditReady()) return;
   const field=builderDraft?.settings[key];
   if (!field) return;
-  const [min,max] = TIME_SETTINGS.has(key) ? [-3,1439] : builderBounds(field,0,10000);
+  const [min,max] = TIME_SETTINGS.has(key) ? [-3,1439] : controlRange(key,field);
   if (!Number.isInteger(value)||value<min||value>max) {
     builderStatus='Enter a value between '+min+' and '+max+'.';
     renderContent();
@@ -879,32 +921,34 @@ function editBuilder(body, repaint = true) {
     if (!field) return;
     const [min,max]=controlRange(key,field);
     const value=body.value ?? Math.min(max,Math.max(min,field.currentValue+(steps===0?-1:steps)*(field.stepValue||1)));
-    if([RACE_MODE,RACE_MINUTES,RACE_LAPS].includes(key)&&body.display)field.stringValue=body.display;
+    if(wetnessIndex(key,body.display)>=0)intent.display=field.stringValue=body.display;
+    else if([RACE_MODE,RACE_MINUTES,RACE_LAPS].includes(key)&&body.display)field.stringValue=body.display;
     else if(value!==field.currentValue)field.stringValue=settingDisplay(key,value);
     field.currentValue=value;
     if (weather) {
       intent={type,key,session:stage,node,value};
       identity+=':'+stage+':'+node+':'+key;
-      if(draft.settings.SESSSET_weather) {
-        draft.settings.SESSSET_weather.currentValue=4;
-        draft.settings.SESSSET_weather.stringValue='Scripted';
-        builderEdits.delete('setting:SESSSET_weather');
-        builderEdits.set('setting:SESSSET_weather',{type:'setting',key:'SESSSET_weather',value:4});
-      }
     } else {
+      if(key==='SESSSET_weather'&&value!==4){
+        for(const [id,edit] of builderEdits)if(edit.type==='weather'||edit.type==='weatherPreset')builderEdits.delete(id);
+        draft.weather=clone(builderBaseline.weather);
+      }
+      if(SETTING_CHOICES[key]===GRIP)intent.display=body.display||field.stringValue;
       intent.value=value;
       identity+=':'+key;
     }
   } else if (type==='weatherPreset') {
     intent={type,session:stage,preset:body.preset};
     identity+=':'+stage;
-    for (const id of builderEdits.keys()) if (id.startsWith('weather:'+stage+':')) builderEdits.delete(id);
+    for (const [id,edit] of builderEdits) if (edit.type==='weather'&&edit.session===stage) builderEdits.delete(id);
     draft.weather[stage]=clone(builderBaseline.weather[stage]);
   } else if (type==='practiceConditions') {
     intent={type,time:body.time,road:body.road,waterDepth:body.waterDepth,loadTemperatures:body.loadTemperatures};
     const time=draft.settings.SESSSET_practice1_starting_time;
     if(time){time.currentValue=body.time;time.stringValue='';}
   } else return;
+  if((type==='weather'||type==='weatherPreset')&&draft.settings.SESSSET_weather)
+    editBuilder({action:'setting',key:'SESSSET_weather',value:4},false);
   builderEdits.delete(identity);
   builderEdits.set(identity,intent);
   builderStatus='';
@@ -936,11 +980,6 @@ function stageBuilderPreset(plan) {
 const liveChange=change;
 change=function(body,confirmed){
   if(labPage==='setup'&&builderDraft){
-    if(body.action==='trackDefaults')return liveChange(body,()=>{
-      makeBuilderDraft();
-      builderPreset=null;
-      builderStatus='Circuit defaults loaded. Apply Solo before starting.';
-    });
     if(body.action!=='assist')return editBuilder(body);
   }
   return liveChange(body,confirmed);
@@ -973,7 +1012,7 @@ async function applyBuilder() {
   try {
     setup=await request('/api/session/setup');
     for (const intent of changes) await applyIntent(intent);
-    setup=await request('/api/session/setup');
+    // Every action returns the full post-write setup, including dependent changes.
     const missing=changes.find(intent=>!['practiceConditions','weatherPreset','grid'].includes(intent.type)&&needed(intent));
     if (missing) throw Error('LMU did not confirm '+describeIntent(missing)[0]+'.');
     builderDraft=clone(setup);
@@ -1001,19 +1040,40 @@ document.addEventListener('input',event=>{
   }else if(input.dataset.builderRange==='SESSSET_AI_Strength')input.closest('.quick-ai-strength').querySelector('[data-builder-number]').value=input.value;
 });
 
+for(const dialog of document.querySelectorAll('dialog:not([role="alertdialog"])'))
+  dialog.setAttribute('closedby','any');
+
+let detailBefore;
 function openBuilderDetail(id,trigger) {
   const dialog=$('builderDetail');
+  if(!dialog.open)detailBefore={
+    draft:clone(builderDraft),baseline:builderBaseline,edits:new Map(builderEdits),
+    starts:new Set(automaticStarts),raceDurationChosen,builderStatus
+  };
   if(id==='circuit')previewCircuit=circuitName(builderDraft?.selection.trackInfo);
   builderDetail=id;
   builderTrigger=trigger.dataset.builderOpen;
   renderContent();
   if(!dialog.open)dialog.showModal();
 }
+$('builderDetail').addEventListener('cancel',()=>{
+  if(!detailBefore||detailBefore.baseline!==builderBaseline)return;
+  builderDraft=detailBefore.draft;
+  builderEdits.clear();
+  for(const [id,edit] of detailBefore.edits)builderEdits.set(id,edit);
+  automaticStarts.clear();
+  for(const stage of detailBefore.starts)automaticStarts.add(stage);
+  raceDurationChosen=detailBefore.raceDurationChosen;
+  builderStatus=detailBefore.builderStatus;
+});
 $('builderDetail').addEventListener('close',()=>{
+  detailBefore=null;
   const returnTo=builderTrigger;
   builderDetail='';
   detailMarkup='';
   $('builderDetailBody').replaceChildren();
+  renderContent();
+  renderSummary();
   document.querySelector('[data-builder-open="'+returnTo+'"]')?.focus();
 });
 $('builderApply').addEventListener('click',applyBuilder);
@@ -1032,10 +1092,11 @@ $('builderReset').addEventListener('click',async()=>{
   builderStatus='Reading LMU settings…';
   updateControls();
   try{
-    const current=await request('/api/session/setup');
+    const snapshot=await readSession();
     discardBuilderDraft();
-    setup=builderBaseline=current;
-    builderDraft=clone(current);
+    acceptSession(snapshot);
+    builderBaseline=setup;
+    builderDraft=clone(setup);
     builderStatus='Reloaded current LMU settings.';
     setSaved('In sync with LMU');
   }catch(error){
@@ -1059,7 +1120,7 @@ document.addEventListener('click',event=>{
   if(trigger && !trigger.closest('fieldset[disabled]'))openBuilderDetail(trigger.dataset.builderOpen,trigger);
   if(button?.dataset.livery)editBuilder({action:'car',id:button.dataset.livery});
   if(button?.dataset.timingStage){timingStage=button.dataset.timingStage;renderContent();}
-  if(button?.dataset.previewCircuit){previewCircuit=button.dataset.previewCircuit;renderContent();}
+  if(button?.dataset.previewCircuit&&!button.dataset.track){previewCircuit=button.dataset.previewCircuit;renderContent();}
   if(button?.dataset.builderStep&&!button.disabled){
     const body=JSON.parse(button.dataset.builderStep),input=button.parentElement.querySelector('input');
     const value=Number.isFinite(input.valueAsNumber)?input.valueAsNumber:body.key===RACE_MINUTES?DEFAULT_RACE_MINUTES:draftControlField(body)?.currentValue;

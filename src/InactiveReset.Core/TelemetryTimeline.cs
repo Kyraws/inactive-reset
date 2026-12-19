@@ -140,7 +140,14 @@ public sealed class TelemetryTimeline(string dataDirectory)
                     }
                     else if (previous is { } before)
                     {
-                        if (frame.Time - before.Time is <= 0 or > 0.5 || frame.Sequence <= before.Sequence)
+                        // A reset can jump hundreds of metres while simulation time and scoring stay continuous.
+                        var elapsed = frame.Time - before.Time;
+                        var travel = before.SpeedKmh is double start && frame.SpeedKmh is double end
+                            ? MotionCapture.TravelBound(elapsed, start, end) : double.PositiveInfinity;
+                        var dx = frame.X - before.X;
+                        var dz = frame.Z - before.Z;
+                        if (elapsed is <= 0 or > 0.5 || frame.Sequence <= before.Sequence ||
+                            dx * dx + dz * dz > travel * travel)
                         {
                             lap = null;
                             openingRun = false;

@@ -11,12 +11,17 @@ choices and the selected checkpoint survive navigation.
 
 1. Keep Steam running and select **Launch local play**.
 2. In LMU, dismiss the startup video's **Press any button** prompt.
-3. Choose your car, livery and circuit in the app. Only owned cars can be selected;
-   unowned tracks are excluded.
+3. Choose your car, livery and circuit in the app. LMU reports ownership for
+   each vehicle and layout. The app refreshes the catalogue when LMU starts,
+   again if the first read preceded menu readiness, and on **Reload from LMU**.
+   Only owned content can be selected.
 4. Configure Practice, Qualifying, Warmup and Race. Counts, durations, start times,
    race length modes and track conditions follow LMU's available settings.
 5. Adjust weather at Start, 25%, 50%, 75% and Finish for each supported session,
-   or choose a forecast preset. Configure AI opponents and class selection, then
+   or choose a forecast preset. Editing a point or choosing a forecast
+   switches the weather mode to Scripted. Switching back to a fixed mode
+   clears pending timeline edits.
+   Configure AI opponents and class selection, then
    rules. Additional session controls are under Rules.
 6. **Apply session** is highlighted while there are unapplied edits. Select it to
    commit the draft and read back LMU's values. Once the settings are in sync,
@@ -51,6 +56,23 @@ loaded the Mercedes #62 at Barcelona with zero AI (one car total) and two AI
 enablement and forecast temperature edits read back and restored exactly.
 The corrected return-to-menu sequence reached `GSTATE_SETUP`. These checks
 cover the recorded settings and content, rather than every session combination.
+
+### Track surface and weather
+
+| Control | How to choose |
+| --- | --- |
+| Starting grip | Choose Green, Naturally Progressing or a rubber preset. LMU assigns menu positions to files, so a larger number does not mean more grip. AutoSave needs a saved surface for this circuit. |
+| Grip evolution | Session % scales evolution to session length. Static freezes it, Normal runs at 1× and 2× through 15× accelerate it. Event time acceleration is separate. |
+| Starting wetness | LMU samples water depth within each named condition. The app verifies the chosen condition because Dry and Damp can report the same rounded depth. |
+| Track temperatures | Generated lets LMU calculate them. From file asks LMU to use temperature data from the selected RealRoad surface file. Use Generated if you have no saved temperature data. |
+| Forecast | Air temperature is 5–40 °C. Wind speed is in m/s. LMU displays the corresponding km/h. Humidity and rain chance use percentages. Rain chance needs a rain-capable sky. |
+
+On build 15000 at Barcelona the From file option set
+`LoadTemperaturesFromRealRoadFile` on the selected road while keeping the
+same `.RRBIN` file. The menu does not confirm whether that file contains
+temperatures or what LMU will do if the data is missing.
+
+### Returning to the menu
 
 You can edit and load a preset into the next-session draft while a session is
 loaded. **Return to menu** asks before ending the loaded session. Applying
@@ -106,8 +128,15 @@ remain identifiable. The configured `WebUI port` is read from `Settings.JSON`;
 requests always use `127.0.0.1`, with redirects and proxies disabled. Port 6397 is
 the recorded build's setting, rather than a discovery assumption.
 
-Each request resolves the selected bundle and port afresh, with one shared
-resolution for the five parallel GETs in a setup read. Parsing is reused only when
+Setup and catalogue reads each resolve routes once for their parallel GETs.
+Each menu change, launch or return to menu holds the installed UI archive open
+read-only and reuses its routes while checking the game process, protection
+mode and port. Each change returns a full setup readback for verification.
+Repeated option cycles stop with an error. During direct reset the attached game's
+`UI.zip` stays open for reading with writes and replacement denied through
+assist cleanup. The reset uses one route table and checks the process handle and
+configured port on every request. A changed endpoint or exited process stops
+the operation. The next reset opens the package again. Parsing is reused only when
 the bundle contents and port match. Missing, ambiguous or conflicting helpers,
 unsupported expressions and detected request-shape changes refuse use before
 that request is sent. There is no fallback to stale routes and no automatic retry

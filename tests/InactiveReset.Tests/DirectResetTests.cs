@@ -4,26 +4,57 @@ using Xunit;
 namespace InactiveReset.Tests;
 public sealed class DirectResetTests
 {
+ [Fact]
+ public void ProcessLivenessRequiresAnOpenWriteHandle()
+ {
+  using var reader = ProcessMemory.OpenRead(Environment.ProcessId);
+  Assert.False(reader.WriteProcessRunning);
+  using var writer = ProcessMemory.OpenWrite(Environment.ProcessId);
+  Assert.True(writer.WriteProcessRunning);
+  writer.Dispose();
+  Assert.False(writer.WriteProcessRunning);
+ }
+
  [Theory]
- [InlineData("mUnfilteredThrottle", 0.25, "throttle")]
- [InlineData("mUnfilteredBrake", 1.0, "brake")]
+ [InlineData(1, false, 2)]
+ [InlineData(3, false, 3)]
+ [InlineData(0, true, 1)]
+ public void OnlyPreWriteSurfaceMismatchCanReacquirePause(int failures, bool failAfterWrite, int expected)
+ {
+  byte flag = 0;
+  int attempts = 0, writes = 0;
+  void Mismatch() => TyreResetPreparation.RequireTemperatureAgreement(2, 5, 87.415, 84.134);
+  void Run() => DirectReset.ApplyWithThermalPreflight(retry =>
+  {
+   Assert.Equal(0, flag);
+   Assert.Equal(attempts > 0, retry);
+   return new PhysicsPause(() => true, () => flag, value => flag = value);
+  }, () => { if (++attempts <= failures) Mismatch(); },
+     () => { writes++; if (failAfterWrite) Mismatch(); }, () => {}, _ => {});
+  if (failAfterWrite || failures == 3) Assert.Throws<SurfaceTemperatureMismatch>(Run);
+  else Run();
+  Assert.Equal(expected, attempts);
+  Assert.Equal(failAfterWrite ? 1 : 0, flag);
+  Assert.Equal(failures == 3 ? 0 : 1, writes);
+ }
+
+ [Theory]
  [InlineData("mUnfilteredClutch", 0.1, "clutch")]
- [InlineData("mUnfilteredSteering", -0.4, "steering")]
  [InlineData("mUnfilteredSteering", null, "telemetry")]
- public void DirectResetRefusesHeldControlsAndUnavailableInput(string field, double? reading, string reason)
+ public void DirectResetAllowsHeldInputsExceptClutchAndRequiresTelemetry(string field, double? reading, string reason)
  {
   var values = new Dictionary<string, double?>
   {
-   ["mUnfilteredThrottle"] = 0,
-   ["mUnfilteredBrake"] = 0,
+   ["mUnfilteredThrottle"] = 0.5,
+   ["mUnfilteredBrake"] = 1,
    ["mUnfilteredClutch"] = 0,
-   ["mUnfilteredSteering"] = 0.0005,
+   ["mUnfilteredSteering"] = -0.4,
    ["mFilteredClutch"] = 1,
   };
   var sample = Sample(new(0, 0, 0), 40) with { Details = new(1, 10, 5, true, 0, 0, values, [], null) };
-  DirectReset.RequireReleasedControls(sample);
+  DirectReset.RequireTeleportControls(sample);
   values[field] = reading;
-  Assert.Contains(reason, Assert.Throws<GateException>(() => DirectReset.RequireReleasedControls(sample)).Message);
+  Assert.Contains(reason, Assert.Throws<GateException>(() => DirectReset.RequireTeleportControls(sample)).Message);
  }
  private static JsonObject Driving()=>JsonNode.Parse("""{"MultiStintState":"DRIVING","playerVehicleLoaded":true,"inControlOfVehicle":true,"inMonitor":false,"isReplayActive":false,"PitState":"NONE"}""")!.AsObject();
  private static TelemetrySnapshot Sample(Vec3 position,double speed)=>new("track","car",new(position,new(1,0,0),new(0,1,0),new(0,0,1)),0,1,2,LocalVelocityMetresPerSecond:new(0,0,(float)(-speed/3.6)));

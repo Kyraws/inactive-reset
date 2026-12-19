@@ -98,7 +98,10 @@ Unresolved inherited baselines are refused rather than guessed as Green.
 ## Practice and checkpoint library
 
 Capture saves the pose and simulation time of a fresh player-controlled frame.
-**Quick capture** adds a persistent destination for the loaded layout and car.
+**Quick capture** (Ctrl+Alt+C by default) saves and selects a destination
+for the loaded layout and car without asking for a name. Both Quick and
+named captures work stopped or moving. Below 0.5 km/h, Teleport uses a standing start.
+Restoring motion also requires an eligible gear and a compatible car.
 The **+** beside a capture copies that exact frame to Saved Checkpoints. The
 **+** below Saved Checkpoints names the current position, including standing
 destinations. A saved row's **−** offers Undo after deletion.
@@ -110,25 +113,31 @@ small list beside the map point. The list labels and color-codes saved
 checkpoints, quick captures, and recorded laps. It offers one sample for each
 pass through the clicked area. Use the slider or elapsed time to select an
 exact sample.
-Selection updates the active target. **Teleport standing** and **Teleport with
-speed & gear** act on that target when eligible.
+Selection updates the active target. **Teleport** uses the start shown beside it.
+**Rolling start when available** defaults on and restores speed and gear for
+eligible targets. Turn it off for standing starts. Standing-only targets leave
+your preference unchanged. The standing shortcut overrides it for one use.
 The library separates preview from selection and provides circuit/car filters,
 favourites, rename, delete and one-operation undo. See
 [Circuit maps and library](CIRCUIT_MAPS.md) for geometry, caching and recovery.
 
-Normal teleport restores speed/gear for an eligible moving capture in a
-compatible chassis. Standing teleport can reuse another car's checkpoint pose
-on the matching track. Recorded frames also require the captured build and a
+Saved Checkpoints include all cars on the loaded layout by default.
+Turn off **All Cars** to limit the list, map and cycling to compatible
+cars for this session. Hiding the selected checkpoint clears the destination.
+Captures from incompatible cars are marked **Standing only**. Quick Captures
+require a compatible car. **Clear** only removes Quick Captures for the exact
+vehicle name and layout, even if other compatible liveries are visible. Recorded frames also require the captured build and a
 compatible chassis. Older captures resolve against the offline vehicle catalog
 where possible and otherwise require the original vehicle name.
 Actual ownership/state chooses garage placement with a
 Drive handoff or experimental on-track reset. See [Placement](PLACEMENT.md).
 
-**Tyre preparation** sets independent FL/FR/RL/RR condition and optional initial
-heat. **Game** delegates heat to LMU. **Prepare tyres** and the **Apply tyres**
-switch on a garage teleport use the same draft. Switch to LMU and press **Drive**
-when prompted, or cancel before Drive. Turn off **Apply tyres** to teleport
-on track with the fitted tyres. See [Tyres](TYRES.md).
+Choose **Live** to leave wear and heat alone, **Captured** (default) to
+restore recorded heat and compatible distributed wear, or **Custom** to
+apply per-wheel condition, optional flat spots and temperature overrides. Open **Tyres
+& brakes** for per-wheel settings and one-departure garage preparation.
+Custom replaces existing wear. LMU may retain wear changes in the
+garage. Missing profiles keep live wear. See [Tyres](TYRES.md).
 
 ## Keyboard and wheel assignments
 
@@ -141,16 +150,17 @@ shortcuts are refused. Use a modifier or F1–F24.
 | Action | Default |
 | --- | --- |
 | Quick capture | Ctrl+Alt+C |
-| Teleport with speed and gear | Ctrl+Alt+R |
-| Standing teleport | Ctrl+Alt+Shift+R |
+| Teleport | Ctrl+Alt+R |
+| Teleport standing once | Ctrl+Alt+Shift+R |
 | Next Saved Checkpoint | Ctrl+Alt+Down |
 | Previous Saved Checkpoint | Ctrl+Alt+Up |
 | Next Quick Capture | Unassigned |
 | Previous Quick Capture | Unassigned |
 | Clear Quick Captures | Unassigned |
 
-Each cycling binding wraps within its own eligible list for the loaded layout
-and car. **Clear Quick Captures** asks for a second press in the same scope
+Saved and Quick each use lap distance, name and ID order for rows, map
+numbers and cycling, including standing-only captures. Cycling wraps within
+the group. Switching groups starts at the first (Next) or last (Previous) row. **Clear Quick Captures** asks for a second press in the same scope
 and keeps other layouts' and cars' captures. Enable optional spoken feedback
 in **Controls**. Background input refreshes eligibility while LMU has focus.
 

@@ -70,15 +70,17 @@ public sealed class CheckpointSelectionTests : IDisposable
         Assert.Throws<CheckpointException>(() => new SessionIdentity("Daytona", "Ferrari").RequireMatches(selected));
     }
 
-    [Fact]
-    public void PersistentQuickCapturesAndConfirmedClearPreserveOtherScopesAndNamedCopies()
+    [Theory]
+    [InlineData(-15)]
+    [InlineData(0)]
+    public void PersistentQuickCapturesAndConfirmedClearPreserveOtherScopesAndNamedCopies(float velocity)
     {
         var named = Save("Daytona", "Ferrari", "End of Lap");
         var quick = new Checkpoint
         {
             Name = CaptureService.QuickCaptureName, TrackName = named.TrackName,
             VehicleName = named.VehicleName, Pose = named.Pose, CapturedUtc = DateTimeOffset.UtcNow,
-            Gear = 2, LocalVelocityMetresPerSecond = new(0, 0, -15),
+            Gear = 2, LocalVelocityMetresPerSecond = new(0, 0, velocity),
         };
         string Append(Checkpoint capture) => Checkpoint.Load(CaptureService.Save(capture,
             _directory, quick: true, appendQuick: true)).SelectionId(_directory);
@@ -93,6 +95,7 @@ public sealed class CheckpointSelectionTests : IDisposable
         var library = new CheckpointLibrary(_directory);
         var copy = library.RenameOrCopy(first, "Copy", copy: true);
         Assert.Equal(quick.Pose, Checkpoint.Require(_directory, copy).Pose);
+        Assert.Equal(quick.LocalVelocityMetresPerSecond, Checkpoint.Require(_directory, copy).LocalVelocityMetresPerSecond);
         Assert.Equal(quick.CapturedUtc, Checkpoint.Require(_directory, copy).CapturedUtc);
         Assert.Throws<CheckpointException>(() => library.ClearQuick("Daytona", "Ferrari", new HashSet<string> { first }));
         Assert.Equal(2, library.ClearQuick("Daytona", "Ferrari", new HashSet<string> { first, second }));

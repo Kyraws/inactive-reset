@@ -1,5 +1,10 @@
 # Continuous telemetry recorder
 
+When checking reset performance, inspect every recorder part across the run.
+Check sequence continuity, segment end reasons and simulation-time gaps across
+file boundaries. A clean drop count alone can miss a reader interruption.
+Distinguish a wall-clock gap while physics is paused from missed advancing frames.
+
 The app and `inactive-reset serve` own one background recorder. The standalone
 `inactive-reset record` command uses the same implementation; Ctrl+C flushes it.
 It reads the official SDK mapping without native memory attachment, including
@@ -29,10 +34,13 @@ details; it does not enable additional native writes.
 
 Pose uses existing reset/placement behavior; speed and gear require eligible
 motion and a supported live layout. Angular motion, suspension, arbitrary wheel
-state, tyres, fuel, energy, damage and the session clock are not restored. The
+state, fuel, energy, damage and the session clock are not restored. The
 selector states these limits and offers standing teleport for unsuitable motion.
-Garage teleports can apply an explicit tyre condition and temperature override.
-On-track teleports use the currently fitted tyres. See [Tyres](TYRES.md).
+Recorded frames contain SDK tyre and brake readings without a distributed wear
+profile. In the garage and on track, Captured applies available temperatures
+and reports that fitted wear stays unchanged. Live leaves heat and wear alone.
+Custom applies each wheel's condition and optional flat spot. Heat can be
+overridden separately. See [Tyres](TYRES.md).
 
 The speed reset starts with zero chassis angular velocity/momentum. Wheel spin
 is recomputed from selected longitudinal speed and the loaded wheels' radius,
@@ -45,8 +53,8 @@ reconstruction path. Standing garage placement uses normal engine placement.
 
 `GET /api/recordings/list` lists retained segments and ranges. `POST
 /api/recordings/select` accepts `recording` and either `sequence` or `timestamp`.
-`POST /api/place` accepts `recording`, exact `sequence`, `restoreSpeed`, and optional
-garage `tyres` overrides. These share Core selection
+`POST /api/place` accepts `recording`, exact `sequence`, `restoreSpeed`, `tyreMode`,
+Custom `condition`, optional `heat` and `flatSpotPercent`, and garage `tyres` overrides. These share Core selection
 and the existing operation path; client-supplied pose/state is never trusted.
 Refresh scans retained JSONL on demand; there is no persistent index. A corrupt
 complete record can fail that request; incomplete final lines remain recoverable.
@@ -87,8 +95,8 @@ addresses. Telemetry values retain SDK units unless a conversion is stated.
 | `mFuel`, `mFuelCapacity` | Litres | Read-only; fuel writes require verified discovery, bounds and readback |
 | `mBatteryChargeFraction`, `mElectricBoostMotorState` | Charge fraction 0..1; motor state 0 unavailable, 1 inactive, 2 propulsion, 3 regeneration | Charge is null when motor state is absent/0; native battery restoration unsupported |
 | `mSoC`, `mVirtualEnergy`, `mRegen` | Separate raw floats; only `mRegen` is labelled kW | Not merged with battery charge. SoC/virtual-energy scale, availability and native producers remain unresolved |
-| Tyre `mTemperature`, `mTireCarcassTemperature`, `mTireInnerLayerTemperature` | Kelvin converted to °C; physical left/centre/right channels | Existing optional uniform initial heat is garage-only; not exact thermal-model restoration |
-| Tyre `mWear`, compounds, `mFlat`, `mDetached` | Raw 0..1 wear; fitted metadata and flags | Existing garage condition preparation retains compounds. Exact tyre model/compound/on-track restoration unsupported |
+| Tyre `mTemperature`, `mTireCarcassTemperature`, `mTireInnerLayerTemperature` | Kelvin converted to °C, physical left/centre/right channels | Captured initializes each tyre uniformly from its carcass reading. Gradients are lost. |
+| Tyre `mWear`, compounds, `mFlat`, `mDetached` | Raw 0..1 wear, fitted metadata and flags | Recorded fractions cannot reconstruct tread depths. Captured preserves fitted wear and compounds. |
 | `mDentSeverity`, body `mDetached`, `mLastImpactET`, `mLastImpactMagnitude` | Eight severity bytes, flag, session seconds, unspecified impact magnitude units | Recorded; damage restoration unsupported |
 | Speed | Derived from local velocity, km/h | Display/diagnostic value, not an independent write target |
 | Suspension velocity, distributed contact/thermal state, other energy stores | Not exposed by this capture contract | Unavailable; no invented zero values or inferred write addresses |
@@ -259,7 +267,11 @@ not general compatibility or a guarantee of a complete physical rewind.
 
 The lap list uses forward start/finish crossings in the retained SDK lap
 distance, so existing recordings can supply laps too. A timed lap spans two
-crossings without a sample gap over half a second. A continuous run that starts
+crossings without a sample gap over half a second. When both speeds are
+available, a horizontal jump beyond the direct-reset travel bound breaks
+the lap even if scoring still shows the old distance. This excludes large
+teleports. Short jumps can still resemble ordinary travel. Exact samples
+remain selectable by segment and sequence. A continuous run that starts
 before zero and reaches the first crossing appears separately as an opening run.
 Lap numbers are relative to the recording. The route shows the driven line.
 Clicking it selects the closest recorded frame and shows lap distance, speed and

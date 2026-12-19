@@ -177,19 +177,23 @@ public sealed partial class SharedMemoryReader : IDisposable
     /// Sample the player's car. Returns null when there is no player vehicle,
     /// which is the normal state in menus.
     /// </summary>
-    public TelemetrySnapshot? Read()
+    public TelemetrySnapshot? Read() => ReadFrame(includeDetails: true);
+
+    internal TelemetrySnapshot? ReadPauseBoundary() => ReadFrame(includeDetails: false);
+
+    private TelemetrySnapshot? ReadFrame(bool includeDetails)
     {
         lock (_readLock)
         {
             ObjectDisposedException.ThrowIf(_view == 0, this);
             _gate.Copy(() => Marshal.Copy(_view, _copy, 0, _copy.Length));
-            return Decode();
+            return Decode(includeDetails);
         }
     }
 
     public bool WaitForFrame(uint timeoutMilliseconds = 20) => _gate.WaitForFrame(timeoutMilliseconds);
 
-    private TelemetrySnapshot? Decode()
+    private TelemetrySnapshot? Decode(bool includeDetails)
     {
         if (ReadByte(_offsets.PlayerHasVehicle) == 0)
         {
@@ -222,7 +226,7 @@ public sealed partial class SharedMemoryReader : IDisposable
             Tyres: ReadTyres(telem),
             LocalVelocityMetresPerSecond: _offsets.TelemLocalVelocity is { } velocity
                 ? MotionCapture.ReadLocalVelocity(telem + velocity, ReadDouble) : null)
-        { Details = TelemetryDetails.Decode(_offsets, telem, _copy) };
+        { Details = includeDetails ? TelemetryDetails.Decode(_offsets, telem, _copy) : null };
     }
 
     private TyreState? ReadTyres(int telem)
@@ -248,7 +252,9 @@ public sealed partial class SharedMemoryReader : IDisposable
                 readByte(address + layout.CompoundIndex),
                 readByte(address + layout.CompoundType),
                 layout.Flat is { } flat && readByte(address + flat) != 0,
-                layout.Detached is { } detached && readByte(address + detached) != 0);
+                layout.Detached is { } detached && readByte(address + detached) != 0,
+                layout.Brake is { } brake && readDouble(address + brake) is > 0 and < 3000
+                    ? readDouble(address + brake) - 273.15 : null);
         }
         return new(readByte(telem + layout.VehicleClass),
             readAscii(telem + layout.FrontCompound, layout.CompoundNameSize),

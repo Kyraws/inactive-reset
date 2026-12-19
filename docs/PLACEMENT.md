@@ -1,5 +1,11 @@
 # Placement and cleanup
 
+In five Barcelona probes, player ownership preceded the destination pose
+by 22–28 ms. The first motion readings still described the garage.
+The first observed destination samples had all nine motion slots zero.
+An unverified initial state is reported separately from final position,
+rolling handoff and cleanup. See [Status](STATUS.md).
+
 Garage placement, on-track reset and the conditions for restoring recorded motion.
 
 ## Sequence
@@ -14,7 +20,10 @@ Garage placement, on-track reset and the conditions for restoring recorded motio
 3. Temporarily write and verify the 24-byte spot payload, preserving the
    eight-byte tail. Report **PRESS DRIVE**. The Drive wait has a 120-second
    default deadline; cancellation or timeout restores the spot and saved rules.
-4. On player ownership, sample arrival, allow 400 ms to settle, and restore the
+4. On player ownership, watch up to 50 ms for the cached pose to enter
+   the existing 5 cm horizontal placement band. Check motion once there,
+   with exact zero required. A missed observation remains unverified.
+   Allow 400 ms to settle and restore the
    spot bytes. Measure the resting position. The driver can move during this
    delay; the measurement is not a locked stationary snapshot.
 5. Attempt sector and out-lap repairs immediately, before the pit-state wait.
@@ -85,8 +94,8 @@ guarantee of accurate intermediate splits.
 
 ## Experimental rolling start
 
-The app restores captured speed and gear automatically for normal teleport.
-**Standing teleport** explicitly skips motion restoration.
+With **Rolling start when available** on, Teleport restores eligible speed and gear.
+Otherwise it places the car standing.
 Motion restoration requires a reset layout verified against the running engine,
 the captured layout and a compatible chassis, and finite motion captured at
 0.5 km/h or faster.
@@ -105,8 +114,8 @@ after the rolling handoff, or during failure/cancellation cleanup; an already-Of
 preference is left alone. No manual assist change is required.
 
 After settling and any tyre conditioning, the app waits at least three seconds
-and requires 500 ms of stable driving control, neutral and released physical
-and applied throttle/brake, with a ten-second readiness deadline. Small slope
+and requires 500 ms of stable driving control, neutral and no uncommanded
+throttle or braking, with a ten-second readiness deadline. Small slope
 creep is allowed. It then uses the verified direct-reset path to restore the
 checkpoint pose, linked-body/wheel motion and captured gear, avoiding a
 stationary-wheel wait that cannot succeed on some slopes. Captured speed and
@@ -148,13 +157,24 @@ power outage cannot run cleanup; check that preference after an interrupted run.
 
 ## Experimental reset on track
 
-Use **Teleport with speed & gear** for eligible recorded motion or **Teleport
-standing** for a stationary return. While driving, either action requires a
-supported on-track reset layout. The default shortcuts are **Ctrl+Alt+R** and
-**Ctrl+Alt+Shift+R**, respectively, while LMU has focus. See
+Direct reset checks for advancing SDK time at 5 ms intervals with a 50 ms
+deadline. It checks liveness on the open write handle, so a replacement process
+cannot satisfy that check. Each paused write boundary still copies the SDK
+frame under its lock and checks identity and frozen time. Only the optional
+telemetry detail dictionaries are omitted from those boundary reads. Control
+checks and checkpoints still use full frames.
+
+The reported pause timer starts before final control and thermal alignment
+checks. It includes any preflight retries. The first advancing sample after
+resume must have the requested gear. Rolling resets then restore Hold Brakes.
+The operation stays busy through two seconds of simulated travel checks and
+the final driver check, including when the car is already controllable.
+
+Check the start shown beside **Teleport**. While driving, both modes require a
+supported on-track reset layout. With LMU focused, **Ctrl+Alt+R** uses the previewed
+mode and **Ctrl+Alt+Shift+R** forces one standing start. See
 [keyboard and wheel assignments](LAB.md#keyboard-and-wheel-assignments) for
-changing them. An unavailable speed-and-gear action leaves the standing option
-available when the destination passes its own checks.
+changing them. Both modes require a valid placement.
 
 The backend selects the flow from live control ownership: garage placement keeps
 the Drive handoff; player-controlled cars use direct reset even with inherited
@@ -163,8 +183,8 @@ for pit state to clear allows a direct reset; its original rule cleanup remains
 owned until that reset clears pit state or the driver returns to the garage.
 
 Before an on-track reset writes the car state, it checks the recorded driver
-controls. Release throttle, brake and clutch and centre the wheel. Hold those
-positions until driving resumes. The physics pause does not suppress LMU inputs.
+controls. Keep the clutch released until driving resumes. Steering, throttle
+and brake may remain held. The physics pause does not suppress LMU inputs.
 
 Direct reset repairs lap state inside its verified physics pause: pit state and
 pit flag become zero, sector becomes the final sector, and the next-lap latch is
@@ -206,7 +226,7 @@ and ordinary on-track `NONE` states. Pit-lane reset changed `EXITING` to `NONE`,
 restored second gear at 124.42 km/h and recorded zero applied brake in 208 moving
 samples. The on-track repeat began at 62.73 km/h, restored second gear at
 125.05 km/h and recorded zero applied brake throughout 317 samples. Direct resets
-preserved fitted tyre condition; they do not apply new tyre conditioning.
+in these historical trials preserved fitted tyre condition. Current Practice teleports apply [Tyres & brakes](TYRES.md) once during the reset pause or after Drive for standing garage placements.
 
 Reset addresses are derived from the current mapped engine, cached by full executable hash, and checked against native code. Structure operands and moved globals/functions can be rediscovered automatically when their supported instruction shapes and layout relationships remain intact. A missing, duplicate, disagreeing or changed reset signature disables reset/speed restoration instead of falling back to previous offsets. Other independently supported features remain available. The app preserves checkpoints and does not download offset profiles.
 

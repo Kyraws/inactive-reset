@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let setup = null, catalog = null, navigation = null;
+let catalogPid, catalogAtMenu=false;
 let section = 'selection', weatherSession = 'PRACTICE', weatherNode = 'START';
 let saving = false, starting = false, menuReady = false, gameRunning = false, serverBusy = false;
 let savingOptions = false;
@@ -22,22 +23,30 @@ const LABELS = {
   SKY:'Sky',RAIN_CHANCE:'Rain chance',TEMPERATURE:'Air temperature',HUMIDITY:'Humidity',WINDDIRECTION:'Wind direction',WINDSPEED:'Wind speed'
 };
 const NUMERIC = new Set(['SESSSET_AI_Strength','SESSSET_Damage_Multi','SESSSET_Num_Opponents','SESSSET_Practice_Length','SESSSET_Qualify_Length','SESSSET_WarmUp_Length','SESSSET_Race_Laps','SESSSET_race_time','SESSSET_cuts_allowed','SESSSET_tires_available_in_garage','SESSSET_recon_pit_closed','SESSSET_recon_pit_open']);
+const GRIP=['Green','Naturally Progressing','Preset: Heavy','Preset: Light','Preset: Medium','Preset: Saturated','User: AutoSave'];
 const SETTING_CHOICES = {
+  SESSSET_pract1_realroad_init:GRIP,
+  SESSSET_qual1_realroad_init:GRIP,
+  SESSSET_race_realroad_init:GRIP,
+  SESSSET_walkthrough:['Off','On'],
+  SESSSET_pract1_realroad_temperatures:['Generated','From file'],
+  SESSSET_qual1_realroad_temperatures:['Generated','From file'],
+  SESSSET_race_realroad_temperatures:['Generated','From file'],
   WNV_SKY:['Clear','Light clouds','Partially cloudy','Mostly cloudy','Overcast','Cloudy with drizzle','Cloudy with light rain','Overcast with light rain','Overcast with rain','Overcast with heavy rain','Overcast with storms'],
   WNV_WINDDIRECTION:['North','North East','East','South East','South','South West','West','North West'],
   SESSSET_AI_Aggression:['Low','Medium','High'],
-  SESSSET_weather:['Track default','Sunny','Cloudy','Rainy','Scripted'],
-  SESSSET_formation:['Full formation lap','Fast rolling'],
+  SESSSET_weather:['Sunny','Cloudy','Rainy','Track default','Scripted'],
+  SESSSET_formation:['Rolling','Fast rolling'],
   SESSSET_private_prac:['Off','On'],
   SESSSET_private_qual:['Off','On','Track default'],
   SESSSET_Mech_Failures:['Off','Normal','Time scaled'],
-  SESSSET_flag_rules:['Off','Penalties only','Full','No disqualifications'],
+  SESSSET_flag_rules:['None','Black flag only','Full','Full without disqualification'],
   SESSSET_blue_flags:['Off','Show without penalties'],
   SESSSET_cut_rules:['Off','Default','Strict','Relaxed'],
-  SESSSET_parc_ferme:['Off','On','Except in rain','Default'],
-  SESSSET_Fuel_Usage:['Off','Realistic','2×','3×','4×','5×','6×','7×'],
-  SESSSET_Tire_Wear:['Off','Realistic','2×','3×','4×','5×','6×','7×'],
-  SESSSET_Finish_Criteria:['Time and laps','Laps','Time','% Time and laps','% Track Laps','% Track Time'],
+  SESSSET_parc_ferme:['Off','No setup changes','Changes only in rain','Default'],
+  SESSSET_Fuel_Usage:['Off','Realistic','2×','3×'],
+  SESSSET_Tire_Wear:['Off','Realistic','2×','3×'],
+  SESSSET_Finish_Criteria:{'-2':'% Track Laps','-1':'% Track Time',0:'% Track Default',1:'Laps',2:'Time',3:'Laps and Time',4:'% Track Laps',5:'% Track Time'},
   SESSSET_timescaled_weather:['Off','On'],
   SESSSET_tire_warmers:['Off','On'],
   SESSSET_keep_tire_inv_on_track_change:['Off','On'],
@@ -57,9 +66,11 @@ function settingUnit(key){
 }
 function settingDisplay(key,value){
   if(value==null)return '—';
+  if(key.startsWith('SESSSET_realroad_timescale_'))return value===-1?'Session %':value===0?'Static':value===1?'Normal':value+'×';
+  if(key==='SESSSET_race_timescale')return value===-1?'Race %':value===0?'Frozen':value===1?'Normal':value+'×';
+  if(value===0&&key.endsWith('_Length'))return 'Track default';
   return settingChoice(key,value)||(
-    SETTING_CHOICES[key]?'Unknown option':key==='SESSSET_race_timescale'&&value===-1?'Race-distance percentage':
-    /timescale/.test(key)?(Number(value)===-1?'Scaled with session length':Number(value)===0?'Static':Number(value)===1?'Normal':String(value)+'×'):
+    SETTING_CHOICES[key]?'Unknown option':
     key==='SESSSET_Grid_Position'&&Number(value)===0?'Random':String(value)+(settingUnit(key)?' '+settingUnit(key):''));
 }
 const TIME_SETTINGS = new Set(['SESSSET_practice1_starting_time','SESSSET_qualify_starting_time','SESSSET_race_starting_time','SESSSET_warmup_starting_time']);
@@ -68,6 +79,11 @@ const sessionValueEdits = new Map();
 let sessionValueTimer, sessionValueSaving=false, sessionValueError='', sessionValueEditedAt=0, sessionValueRevision=0;
 function clockValue(value){return value<0?'':String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0');}
 const NOTES = {
+  SESSSET_race_timescale:'Frozen keeps the time of day fixed. Normal follows real time.',
+  SESSSET_force_formation:'Add the flags for standing starts (1 on, 2 off) and rolling starts (4 on, 8 off). Zero uses the track default.',
+  SESSSET_race_timer:'Seconds between time reminders. Zero disables them.',
+  SESSSET_unsportsmanlike:'Higher values make driving checks less sensitive.',
+  SESSSET_safetycar_thresh:'Lower values bring out the safety car more often.',
   SESSSET_private_prac:'Hides opponents from view during Practice.',
   SESSSET_private_qual:'Hides opponents from view during Qualifying.',
   SESSSET_AI_Strength:'LMU applies the available difficulty range.',
@@ -198,6 +214,9 @@ function row(key, setting, action = 'setting', extra = {}) {
   const assist = action === 'assist';
   const unavailable = assist && setting.minValue === setting.maxValue;
   let note = unavailable ? 'LMU does not allow this option for the current configuration.' : NOTES[key];
+  if(key.endsWith('_realroad_temperatures'))note='Generated uses LMU’s simulation. From file requests temperatures saved in the selected RealRoad file, if available.';
+  if(key.endsWith('_realroad_init'))note='Starting rubber on the track. AutoSave requires a saved surface for this circuit.';
+  if(key.startsWith('SESSSET_realroad_timescale_'))note='Session % scales grip evolution with session length. Static freezes it. Normal is 1×.';
   const realRoad = /realroad_(init|wet|temperatures)/.test(key);
   const disabled = realRoad && setup.settings.SESSSET_weather?.currentValue !== 4 || key==='SESSSET_Grid_Position' && setup.amounts.QUALIFY>0;
   if (disabled) note = realRoad ? 'Choose Scripted weather to adjust this setting.' : 'Qualifying determines your starting position.';
@@ -277,12 +296,13 @@ function raceLengthSummary(settings, display) {
   const valueLabel=key=>settings ? display?.[key] : setup.settings[key]?.stringValue;
   const mode=valueLabel(RACE_MODE)||SETTING_CHOICES[RACE_MODE][value(RACE_MODE)];
   const time=value(RACE_MINUTES)??'—', laps=value(RACE_LAPS)??'—';
-  const percent=key=>/^\d+(?:\.\d+)?\s*%$/.test(valueLabel(key)) ? valueLabel(key) : (value(key)??'—')+'%';
+  const percent=key=>/^\d+(?:\.\d+)?\s*%$/.test(valueLabel(key)) ? valueLabel(key) :
+    (value(RACE_MODE)<=0?Number((value(key)*100).toFixed(2)):value(key)??'—')+'%';
   if(mode==='% Track Time') return percent(RACE_MINUTES)+' track time';
   if(mode==='% Track Laps') return percent(RACE_LAPS)+' track laps';
   if(mode?.startsWith('%')) return percent(RACE_MINUTES)+' track time / '+percent(RACE_LAPS)+' track laps';
   if(mode==='Laps') return laps+' laps';
-  if(mode==='Time and laps') return time+' min / '+laps+' laps';
+  if(mode==='Time and laps'||mode==='Laps and Time') return time+' min / '+laps+' laps';
   return time+' min';
 }
 function renderSummary() {
@@ -305,10 +325,14 @@ function updateControls() {
   $('launchHint').textContent = sessionValueEdits.size ? (sessionValueError?'Retry or discard pending edits before starting.':'Start session unlocks when your changes are confirmed.') : starting ? 'Loading progress appears below. You can switch to LMU.' : !gameRunning ? 'Choose a launch mode to open LMU.' : !menuReady ? 'Open the single-player main menu in LMU to start a local session.' : !anySession ? 'Enable at least one session in Sessions.' : 'Dismiss the startup prompt in LMU first. After loading, switch to LMU and press Drive.';
   updateSessionValueControls();
 }
+function atSessionMenu() {
+  const state=navigation?.state;
+  return state?.settingMode==='SETTING_GRANDPRIX' && state.gameState==='GSTATE_SETUP' && state.navigationState==='NAV_MAIN_MENU' && !navigation.loadingStatus?.loading;
+}
 function renderNavigation() {
   const state = navigation?.state || {};
   gameProtected = !!navigation?.protected;
-  menuReady = state.settingMode==='SETTING_GRANDPRIX' && state.gameState==='GSTATE_SETUP' && state.navigationState==='NAV_MAIN_MENU' && !navigation.loadingStatus?.loading;
+  menuReady = atSessionMenu();
   $('connection').textContent = !gameRunning ? 'LMU not running' : navigation?.loadingStatus?.loading ? 'Loading session' : menuReady ? 'Single-player main menu' : state.settingMode==='SETTING_MULTIPLAYER' ? 'Online session' : `${state.gameSession?.replace(/(\D)(\d)/,'$1 $2').toLowerCase() || 'Single-player session'} · loaded`;
   $('connection').className = 'connection' + (menuReady?' ready':'');
   const banner = $('stateBanner');
@@ -316,14 +340,24 @@ function renderNavigation() {
   if (!banner.hidden) banner.innerHTML = serverBusy ? 'An operation is in progress. Wait for it to finish before changing the session.' : navigation?.loadingStatus?.loading || starting ? 'LMU is loading a session.' : state.settingMode==='SETTING_MULTIPLAYER' ? 'LMU is in multiplayer. Return to the single-player main menu to apply your changes or start a local session.' : 'A session is loaded in LMU. You can edit your next session or load a preset here. Return to the single-player main menu to apply your changes.'+(state.settingMode==='SETTING_GRANDPRIX'?'<button class="button" data-dialog="menuDialog">Return to menu</button>':'');
   updateControls();
 }
+async function readSession() {
+  const pid=navigation?.pid, ready=atSessionMenu();
+  const [next,content]=await Promise.all([request('/api/session/setup'),request('/api/session/catalog')]);
+  return {next,content,pid,ready};
+}
+function acceptSession({next,content,pid,ready}) {
+  setup=next;
+  catalog=content;
+  catalogPid=pid;
+  catalogAtMenu=ready;
+}
 async function loadSetup() {
   if(sessionValueSaving||savingOptions)return;
   const revision=sessionValueRevision;
   try {
-    const next = await request('/api/session/setup');
-    if (!catalog) catalog = await request('/api/session/catalog');
+    const snapshot=await readSession();
     if(revision!==sessionValueRevision||sessionValueSaving||savingOptions)return;
-    setup = next;
+    acceptSession(snapshot);
     renderContent(); renderSummary(); if(!sessionValueEdits.size)setSaved('In sync with LMU');
   } catch(e) {
     if (setup) reportError(e.message);
@@ -386,7 +420,11 @@ async function poll() {
     navigation = await request('/api/session/state');
     serverBusy=!!navigation.operationBusy && !saving && !starting;
     gameRunning=true;
-    if (!setup && !saving && !starting) await loadSetup();
+    if (catalog && catalogPid!==navigation.pid && !saving && !starting) {
+      setup=catalog=null;
+      if(typeof discardBuilderDraft==='function')discardBuilderDraft(true);
+    }
+    if ((!setup || !catalogAtMenu && atSessionMenu()) && !saving && !starting) await loadSetup();
     if (starting) {
       const progress = navigation.loadingStatus;
       if(progress?.loading && progress.percentage>=0) $('loadProgressBar').value=Math.round(progress.percentage*100);
@@ -458,8 +496,6 @@ $('discardSessionEdits').addEventListener('click',discardSessionValues);
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input[data-session-value]')){e.preventDefault();e.target.dispatchEvent(new Event('change',{bubbles:true}));flushSessionValues();}});
 $('dismissError').addEventListener('click',()=>{$('errorBar').hidden=true;});
 $('keepSession').addEventListener('click',()=>$('menuDialog').close());
-$('keepSettings').addEventListener('click',()=>$('defaultsDialog').close());
-$('applyDefaults').addEventListener('click',()=>{$('defaultsDialog').close();change({action:'trackDefaults'});});
 $('returnMenu').addEventListener('click',async()=>{
   $('menuDialog').close();if(saving || starting)return;saving=true;updateControls();
   try{setup=await request('/api/session/action',{action:'menu'});renderContent();renderSummary();setSaved('In sync with LMU');await poll();}catch(e){reportError(e.message);}finally{saving=false;updateControls();}

@@ -118,6 +118,7 @@ int main() {
     FIELD(TelemWheelV01, mSuspForce);
     FIELD(TelemWheelV01, mTireLoad);
     FIELD(TelemWheelV01, mWheelYLocation);
+    std::printf("    \"mBrakeTemp\": %zu,\n", OFF(TelemWheelV01, mBrakeTemp));
     std::printf("    \"mTemperature\": %zu,\n", OFF(TelemWheelV01, mTemperature));
     std::printf("    \"mWear\": %zu,\n", OFF(TelemWheelV01, mWear));
     std::printf("    \"mRotation\": %zu,\n", OFF(TelemWheelV01, mRotation));

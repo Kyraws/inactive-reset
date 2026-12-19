@@ -238,6 +238,9 @@ public sealed class Server(string offsetDirectory, string dataDirectory, int por
                 case "/api/place":
                     SendJson(context, _runner.StartPlace(ReadBody(context)));
                     break;
+                case "/api/tyres/preview":
+                    SendJson(context, _runner.TyrePreview(ReadBody(context)));
+                    break;
                 case "/api/tyres":
                     SendJson(context, _runner.StartTyres(ReadBody(context)));
                     break;

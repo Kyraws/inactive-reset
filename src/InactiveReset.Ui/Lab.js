@@ -7,7 +7,7 @@ const clone=v=>JSON.parse(JSON.stringify(v));
 const sameNumber=(a,b)=>Math.abs(Number(a)-Number(b))<0.0001;
 function notify(message,error=false){$('labToastText').textContent=message;$('labToast').className='lab-toast'+(error?' error':'');$('labToast').hidden=false;clearTimeout(toastTimer);if(!error)toastTimer=setTimeout(()=>$('labToast').hidden=true,6500);}
 reportError=message=>{$('saveStatus').textContent='Change not confirmed';$('saveDot').className='save-dot error';notify(message,true);};
-showNotice=message=>notify(message,true);
+showNotice=(message,error=true)=>notify(message,error);
 const baseRequest=request;
 request=async function(path,body){
   // State.error describes game attachment; it is not an HTTP connection failure.
@@ -48,6 +48,7 @@ schedule=ms=>{if(['practice','library','activity'].includes(labPage))baseSchedul
 const baseRow=row;
 row=function(key,setting,action='setting',extra={}){
   if(!setting)return '';
+  if(setting.numStepsTotal===0)return baseRow(key,setting,action,extra);
   if(setting.uiSelectionType==='Switch' || action==='assist' && setting.minValue===0 && setting.maxValue===1){
     const on=!!setting.currentValue,body=action==='assist'?{action,key,value:on?0:1}:{action,key,steps:on?0:1};
     return `<div class="setting-row"><div class="setting-label">${escapeHtml(label(key))}</div><button class="lab-switch" role="switch" aria-checked="${on}" aria-label="${escapeHtml(label(key))}" data-change="${keyData(body)}">${on?'On':'Off'}</button></div>`;
@@ -57,7 +58,7 @@ row=function(key,setting,action='setting',extra={}){
 const baseRenderContent=renderContent;
 renderContent=function(){baseRenderContent();$('sectionContent').dataset.section=section;if(setup&&catalog){if(section==='weather')addWeatherPreview();if(section==='sessions')addDurationShortcuts();}updateLabControls();};
 const baseNavigation=renderNavigation;
-renderNavigation=function(){baseNavigation();updateLabControls();maybeRefreshOfficialSessions();};
+renderNavigation=function(){baseNavigation();maybeRefreshOfficialSessions();};
 const baseUpdateControls=updateControls;
 updateControls=function(){baseUpdateControls();updateLabControls();};
 function updateLabControls(){
@@ -65,7 +66,6 @@ function updateLabControls(){
   const optionsLocked=locked||!!sessionValueEdits.size;
   const busy=saving||starting||serverBusy||applyingPlan||!!sessionValueEdits.size;
   $('editorFields').disabled=locked;$('savePlanButton').disabled=!setup||!preferencesReady||busy;
-  for(const b of document.querySelectorAll('[data-dialog=defaultsDialog]'))b.disabled=optionsLocked||!menuReady;
   $('refreshLabButton').disabled=busy;
   for(const b of document.querySelectorAll('[data-plan],[data-official-preset]'))b.disabled=busy;
   for(const b of document.querySelectorAll('[data-change],[data-setting],[data-assist],[data-amount],[data-class],[data-car],[data-track],#circuitSelect,#trackSelect,#carSelect,#gridSource,[data-target],[data-weather-copy]')){if(b.dataset.lmuDisabled===undefined)b.dataset.lmuDisabled=String(b.disabled);b.disabled=(b.dataset.sessionValue?locked:optionsLocked)||b.dataset.lmuDisabled==='true';}
@@ -76,7 +76,7 @@ function updateLabControls(){
   }
   const practiceBusy=!!labState?.busy;
   $('quickCaptureButton').disabled=!canCapture(labState||{});
-  $('allCondition').disabled=$('allTemperature').disabled=practiceBusy;
+  $('allCondition').disabled=$('allTemperature').disabled=$('brakeTemperature').disabled=practiceBusy;
   $('undoButton').disabled=busy||locked||!menuReady||!lastUndo;
   renderAccessMessage();
   updateSessionValueControls();
@@ -160,8 +160,7 @@ function renderSelection(panel){
  const circuitMarkup = `<section class="section-block circuit-picker"><div><label class="input-label" for="circuitSelect">Circuit</label><select id="circuitSelect">${circuits.map(n=>option(n,n,n===circuit,!tracks.some(t=>circuitName(t)===n&&t.owned))).join('')}</select></div><div><label class="input-label" for="trackSelect">Layout / event configuration</label><select id="trackSelect">${layouts.map(t=>option(t.id,layoutName(t),t.id===track?.id,!t.owned)).join('')}</select></div><button class="icon-button" data-fav-track="${escapeHtml(track?.id||'')}" aria-label="Favourite current layout">${labPreferences.tracks.includes(track?.id)?'★':'☆'}</button><div class="track-details"><span class="pill">${escapeHtml(track?.countryCode||'')}</span><span class="pill">${escapeHtml(track?.trackLength||tracks.find(t=>t.id===track?.id)?.length||'—')} km</span></div><div class="favourite-tracks">${tracks.filter(t=>t.owned&&labPreferences.tracks.includes(t.id)).map(t=>`<button class="button" data-track="${escapeHtml(t.id)}">${escapeHtml(circuitName(t))} · ${escapeHtml(layoutName(t))}</button>`).join('')}</div></section>`;
  const carMarkup = `<section class="section-block"><h2>Car model</h2><div class="vehicle-filters"><input id="carSearch" type="search" value="${escapeHtml(carSearch)}" placeholder="Search model, brand or team" aria-label="Search cars"><button class="button quiet" data-favourite-cars aria-pressed="${favouriteCarsOnly}">${favouriteCarsOnly?'★':'☆'} Favourites</button><select id="vehicleSeason" aria-label="Livery season">${option('all','All livery seasons',vehicleSeason==='all')}${seasons.map(s=>option(s,s,s===vehicleSeason)).join('')}</select></div><div class="vehicle-class-filters" role="group" aria-label="Vehicle class"><button class="button" data-vehicle-class="all" aria-pressed="${vehicleClass==='all'}">All classes</button>${classes.map(value=>`<button class="button" data-vehicle-class="${escapeHtml(value)}" aria-pressed="${vehicleClass===value}">${vehicleClassBadge(value)}</button>`).join('')}</div><div class="livery-choice" ${panel==='car'?'hidden':''}><label class="input-label" for="carSelect">Season · team · livery</label><select id="carSelect">${teams.sort((a,b)=>parts(b)[0].localeCompare(parts(a)[0])||a.desc.localeCompare(b.desc)).map(c=>option(c.id,parts(c)[0]+' · '+c.desc,c.id===car?.id)).join('')}</select></div><div id="carModelRail" class="vehicle-grid horizontal-rail" role="group" aria-label="Car models" tabindex="${models.length?0:-1}">${models.map(c=>`<article class="vehicle-card ${modelKey(c)===key?'active':''}"><button class="car-pick" data-car="${escapeHtml(c.id)}" aria-pressed="${modelKey(c)===key}"><span class="brand-art"><img class="brand-logo" data-brand="${escapeHtml(brandName(c))}" src="${brandLogoUrl(brandName(c))}" alt="${escapeHtml(brandName(c))}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="brand-wordmark" hidden>${escapeHtml(brandName(c))}</span></span><strong>${escapeHtml(carModel(c))}</strong>${vehicleClassBadge(parts(c)[1])}</button><button class="icon-button" data-fav-car="${escapeHtml(c.id)}" aria-label="Favourite ${escapeHtml(carModel(c))}">${favs.has(modelKey(c))?'★':'☆'}</button></article>`).join('')||'<p class="empty-note">No matching models.</p>'}</div><h3>Liveries</h3><div id="liveryRail" class="horizontal-rail" role="group" aria-label="Liveries" tabindex="${teams.length?0:-1}">${teams.sort((a,b)=>parts(b)[0].localeCompare(parts(a)[0])||a.desc.localeCompare(b.desc)).map(c=>`<button class="button livery-tile" data-livery="${escapeHtml(c.id)}" aria-label="${escapeHtml(parts(c)[0]+' · '+c.desc)}" title="${escapeHtml(parts(c)[0]+' · '+c.desc)}" aria-pressed="${c.id===car?.id}"><span class="livery-art">${typeof artwork==='function'?artwork('car',carArtKey(c)):''}</span><strong class="livery-fallback">${escapeHtml(c.desc)}<br><small>${escapeHtml(parts(c)[0])}</small></strong></button>`).join('')}</div></section>`;
  if(panel==='car')return carMarkup;
- const defaults='<button class="button quiet" data-dialog="defaultsDialog">Use LMU circuit defaults</button>';
- return circuitMarkup+(panel==='circuit'?'':carMarkup)+defaults;
+ return circuitMarkup+(panel==='circuit'?'':carMarkup);
 };
 const baseRenderSummary=renderSummary;
 renderSummary=function(){baseRenderSummary();const track=currentTrack();if(track){$('selectionSummary').querySelector('h3').textContent=circuitName(track);$('selectionSummary').querySelector('p').textContent=layoutName(catalog?.tracks.find(t=>t.id===track.id)||track);}};
@@ -223,23 +222,50 @@ function validatePlan(plan){
   for(const [s,nodes] of Object.entries(t.weather)){if(!['PRACTICE','QUALIFY','RACE'].includes(s))throw Error('Unknown weather session.');for(const [n,fields] of Object.entries(nodes)){if(!['START','NODE_25','NODE_50','NODE_75','FINISH'].includes(n))throw Error('Unknown weather point.');for(const [k,v] of Object.entries(fields))if(!k.startsWith('WNV_')||!Number.isFinite(v)||Math.abs(v)>1000)throw Error('Invalid weather value.');}}
   return plan;
 }
+// LMU samples a different water depth within each named wetness band.
+const WETNESS=['Default','Dry','Damp','Slightly wet','Wet','Very wet','Extremely wet'];
+function wetnessIndex(key,name){
+  return key?.endsWith('_realroad_wet')?WETNESS.indexOf(name):-1;
+}
 function planIntents(target){
   const intents=[];if(target.track)intents.push({type:'track',id:target.track,display:target.display?.track});if(target.car)intents.push({type:'car',id:target.car});
   for(const [s,v] of Object.entries(target.amounts))intents.push({type:'amount',session:s,value:Math.min(v,1)});
   if(Object.hasOwn(target.settings,'SESSSET_weather'))intents.push({type:'setting',key:'SESSSET_weather',value:target.settings.SESSSET_weather});
-  const mode=target.settings[RACE_MODE], minutes=target.settings[RACE_MINUTES];
+  const savedMode=target.settings[RACE_MODE], minutes=target.settings[RACE_MINUTES];
+  // Older exports used 4/5 and whole percentages. LMU's signed modes use fractions.
+  const legacyPercent=(savedMode===4||savedMode===5)&&setup?.settings[RACE_MODE]?.valueType==='LONG';
+  const mode=legacyPercent?savedMode-6:savedMode;
   const timed=mode===TIMED_RACE&&Number.isInteger(minutes)&&minutes>=1&&minutes<=2000;
   if(timed)intents.push({type:'raceMinutes',value:minutes});
   else if(mode!==undefined)intents.push({type:'setting',key:RACE_MODE,value:mode,display:target.display?.[RACE_MODE]});
   for(const [k,v] of Object.entries(target.settings))
     if(k!=='SESSSET_weather'&&k!==RACE_MODE&&!(timed&&(k===RACE_MINUTES||k===RACE_LAPS)))
-      intents.push({type:'setting',key:k,value:v,display:target.display?.[k]});
+    {
+      const display=target.display?.[k], wet=wetnessIndex(k,display);
+      if(mode===-2&&k===RACE_MINUTES||mode===-1&&k===RACE_LAPS)continue;
+      const value=legacyPercent&&[RACE_MINUTES,RACE_LAPS].includes(k)?v/100:v;
+      intents.push({type:'setting',key:k,value:wet<0?value:wet,display});
+    }
   // Old exports may contain assists; never apply user driving preferences.
   if(target.classes)intents.push({type:'grid',classes:target.classes,fullGrid:target.fullGrid});
   for(const [s,nodes] of Object.entries(target.weather))for(const [n,fields] of Object.entries(nodes))for(const [k,v] of Object.entries(fields))intents.push({type:'weather',session:s,node:n,key:k,value:v});
   return intents;
 }
-function intentValue(i){if(i.type==='setting')return setup?.settings[i.key]?.currentValue;if(i.type==='assist')return setup?.assists[i.key]?.currentValue;if(i.type==='weather')return setup?.weather[i.session]?.[i.node]?.[i.key]?.currentValue;if(i.type==='amount')return setup?.amounts[i.session];if(i.type==='car')return currentCar()?.id;if(i.type==='track')return currentTrack()?.id;if(i.type==='grid')return JSON.stringify([setup?.selection.classesSelection,!!setup?.selection.fullGrid]);return null;}
+function intentValue(i){
+  if(i.type==='setting'){
+    const field=setup?.settings[i.key];
+    if(wetnessIndex(i.key,i.display)<0)return field?.currentValue;
+    const wet=wetnessIndex(i.key,field?.stringValue);
+    return wet<0?undefined:wet;
+  }
+  if(i.type==='assist')return setup?.assists[i.key]?.currentValue;
+  if(i.type==='weather')return setup?.weather[i.session]?.[i.node]?.[i.key]?.currentValue;
+  if(i.type==='amount')return setup?.amounts[i.session];
+  if(i.type==='car')return currentCar()?.id;
+  if(i.type==='track')return currentTrack()?.id;
+  if(i.type==='grid')return JSON.stringify([setup?.selection.classesSelection,!!setup?.selection.fullGrid]);
+  return null;
+}
 function needed(i){if(i.type==='weatherPreset'||i.type==='practiceConditions')return true;if(i.type==='raceMinutes')return setup?.settings[RACE_MODE]?.currentValue!==TIMED_RACE||setup?.settings[RACE_MINUTES]?.currentValue!==i.value;if(i.type==='grid')return JSON.stringify([i.classes,i.fullGrid])!==intentValue(i);if(['car','track'].includes(i.type))return i.id!==intentValue(i);return !sameNumber(i.value,intentValue(i));}
 function describeIntent(i){if(i.type==='raceMinutes')return ['Race duration',i.value+' min'];if(i.type==='setting'&&TIME_SETTINGS.has(i.key))return [label(i.key),TIME_MODES[i.value]||clockValue(i.value)];if(i.type==='practiceConditions')return ['Practice time & surface',String(Math.floor(i.time/60)).padStart(2,'0')+':'+String(i.time%60).padStart(2,'0')+' · '+i.road.replace('preset:','').replace('.RRBIN','').toLowerCase()+' · water '+(i.waterDepth<0?'track default':Math.round(i.waterDepth*100)+'%')];if(i.type==='car')return ['Car',savedCarModel(i.id)];if(i.type==='track')return ['Circuit',i.display||catalog?.tracks.find(t=>t.id===i.id)?.name||'Saved circuit'];if(i.type==='grid')return ['Opponent classes',(i.classes.join(', ')||'None')+' · '+(i.fullGrid?'fill grid':'season grid')];if(i.type==='amount')return [SESSION_NAMES[i.session],i.value===0?'Disabled':i.value+' session'+(i.value>1?'s':'')];if(i.type==='weatherPreset')return [SESSION_NAMES[i.session]+' forecast',i.preset.toLowerCase()];return [(i.type==='weather'?SESSION_NAMES[i.session]+' · '+i.node.replace('NODE_','')+' · ':'')+label(i.key),settingChoice(i.key,i.value)||i.display||settingDisplay(i.key,i.value)];}
 function reviewPlan(title,intents,description='Review the preset before loading its settings.',allowDraft=false){
@@ -261,16 +287,38 @@ function reviewPlan(title,intents,description='Review the preset before loading 
 }
 async function applyIntent(i){
   if(!needed(i))return;
+  if(i.type==='setting'&&setup.settings[i.key]?.numStepsTotal===0)
+    throw Error(label(i.key)+' is fixed for this setup.');
+  if(i.type==='setting'&&SETTING_CHOICES[i.key]&&!settingChoice(i.key,i.value)&&SETTING_CHOICES[i.key]!==GRIP)
+    throw Error('Unsupported option for '+label(i.key)+'.');
+  if(i.key?.endsWith('_realroad_temperatures')&&![0,1].includes(i.value))
+    throw Error('Choose Generated or From file for track temperatures.');
   if(i.type==='raceMinutes'){setup=await request('/api/session/action',{action:i.type,value:i.value});return;}
-  if(i.type==='setting'&&(NUMERIC.has(i.key)||TIME_SETTINGS.has(i.key))){setup=await request('/api/session/action',{action:'sessionValue',key:i.key,value:i.value});return;}
+  const mode=setup.settings[RACE_MODE]?.currentValue;
+  if(i.type==='setting'&&[RACE_MINUTES,RACE_LAPS].includes(i.key)&&mode<=0){
+    setup=await request('/api/session/action',{action:'racePercent',mode,value:i.value});return;
+  }
+  if(i.type==='setting'&&(NUMERIC.has(i.key)||TIME_SETTINGS.has(i.key)||['SESSSET_adjust_frozen','SESSSET_unsportsmanlike','SESSSET_safetycar_thresh','SESSSET_race_timer'].includes(i.key))){
+    const step=setup.settings[i.key]?.stepValue;
+    const value=step>0&&step<1?Number((Math.round(i.value/step)*step).toFixed(5)):i.value;
+    setup=await request('/api/session/action',{action:'sessionValue',key:i.key,value});return;
+  }
   if(i.type==='practiceConditions'){setup=await request('/api/session/action',{action:'practiceConditions',time:i.time,road:i.road,waterDepth:i.waterDepth,loadTemperatures:i.loadTemperatures});return;}
   if(['car','track','grid','weatherPreset'].includes(i.type)){setup=await request('/api/session/action',{action:i.type,...i});return;}
   if(i.type==='amount'){setup=await request('/api/session/action',{action:'amount',session:i.session,amount:i.value});return;}
   if(i.type==='assist')throw Error('Driving assists are managed in LMU.');
+  const seen=new Set();
   for(let step=0;step<64;step++){
     const before=intentValue(i);if(before===undefined)throw Error('LMU does not expose '+label(i.key)+' for this setup.');if(sameNumber(before,i.value))return;if(cancelPlan)return;
-    const numeric=i.type==='weather'||NUMERIC.has(i.key);const delta=numeric?i.value-before:i.value>before?1:0;
+    if(seen.has(before))throw Error('LMU cycled through the available options for '+label(i.key)+'. Choose a different value.');
+    seen.add(before);
+    const numeric=i.type==='weather'||i.key.startsWith('SESSSET_realroad_timescale_')||
+      ['SESSSET_race_timescale','SESSSET_Grid_Position','SESSSET_force_formation','SESSSET_recon_pit_open','SESSSET_recon_pit_closed'].includes(i.key);
+    const delta=numeric?i.value-before:i.value>before?1:0;
     setup=await request('/api/session/action',{action:i.type,key:i.key,...(i.type==='weather'?{session:i.session,node:i.node}:{}),steps:delta});
+    if(SETTING_CHOICES[i.key]===GRIP&&i.display?.startsWith('User:')&&
+       (intentValue(i)<before&&delta>0||sameNumber(intentValue(i),i.value)&&setup.settings[i.key].stringValue!==i.display))
+      throw Error('LMU did not find the saved surface '+i.display+' for this circuit.');
     if(sameNumber(before,intentValue(i)))throw Error('LMU did not accept the requested '+label(i.key)+'. Review its available range.');
   }
   if(!sameNumber(intentValue(i),i.value))throw Error(label(i.key)+' needs more steps than this plan can apply. Adjust it manually.');
@@ -287,30 +335,225 @@ function renderPlans(){
 }
 function download(name,text,type='text/plain'){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 // A blank temperature delegates to LMU's selected compound and warmer setting.
-tyreOptions=function(){return {wheels:TYRE_WHEELS.map(wheel=>{
+tyreOptions=function(){return {wheels:TYRE_WHEELS.map((wheel,i)=>{
+ if(tyreMode==='mixed'&&wheelModes[i]!=='custom')return {conditionPercent:100,temperatureCelsius:null};
  const raw=$('tyreCondition'+wheel).value.trim(),conditionPercent=Number(raw),heat=$('tyreTemperature'+wheel).value.trim(),temperatureCelsius=heat===''||Number(heat)===0?null:Number(heat);
  if($('tyreCondition'+wheel).validity.badInput||raw===''||!Number.isFinite(conditionPercent)||conditionPercent<0||conditionPercent>100)throw Error(wheel+' condition must be between 0 and 100 percent.');
  if($('tyreTemperature'+wheel).validity.badInput||temperatureCelsius!==null&&(!Number.isFinite(temperatureCelsius)||temperatureCelsius<0||temperatureCelsius>150))throw Error(wheel+' temperature must be between 0 and 150 °C.');
  return {conditionPercent,temperatureCelsius};
 })};};
+function loadTyrePreferences(saved){
+ if(!saved || !['live','captured','custom','mixed'].includes(saved.tyreMode))return;
+ for(const wheel of TYRE_WHEELS){
+   const value=saved.wheels?.[wheel];
+   if(!value)continue;
+   $('tyreCondition'+wheel).value=value.condition;
+   $('tyreTemperature'+wheel).value=value.heat;
+   $('tyreBrake'+wheel).value=value.brake??(Number(saved.brakeTemperature)||'');
+ }
+ $('brakeTemperature').value=saved.brakeTemperature??0;
+ restoreWheelModes(saved);
+ updateTyreSettings();
+}
+let wearPreview={}, wearRequest=0, tyreDialogValues;
+const wheelNames=['frontLeft','frontRight','rearLeft','rearRight'];
+function wheelValues(w){
+ return {condition:$('tyreCondition'+w).value,heat:$('tyreTemperature'+w).value,brake:$('tyreBrake'+w).value,
+   enabled:$('tyreTemperatureEnabled'+w).checked,spot:$('flatSpot'+w).value};
+}
+function showWheel(w,v){
+ $('tyreCondition'+w).value=v.condition;
+ $('tyreTemperature'+w).value=v.heat;
+ $('tyreBrake'+w).value=v.brake;
+ $('flatSpot'+w).value=v.spot||0;
+}
+function sourceWheel(i,mode){
+ const tyres=wearPreview[mode]?.tyres??(mode==='live'?destinationState.session?.tyres:null);
+ return tyres?.[wheelNames[i]];
+}
+function displaySource(w,i){
+ const mode=wheelModes[i];
+ if(mode==='custom'){
+   if(storedCustom[w])showWheel(w,storedCustom[w]);
+   delete storedCustom[w];
+   return;
+ }
+ storedCustom[w]??=wheelValues(w);
+ const tyre=sourceWheel(i,mode), damage=wearPreview[mode]?.damage?.[i];
+ const reading=(n,scale=1)=>Number.isFinite(n)?Number((n*scale).toFixed(1)):'';
+ showWheel(w,{condition:reading(tyre?.wearRaw,100),heat:reading(tyre?.carcassCelsius),
+   brake:reading(tyre?.brakeCelsius),spot:Math.round(damage?.percent||0)});
+}
+function changeWheel(i,mode,editing=false){
+ const previousMode=wheelModes[i];
+ const modes=[...wheelModes];
+ modes[i]=mode;
+ setWheelModes(modes);
+ const w=TYRE_WHEELS[i];
+ if(editing){
+   if(storedCustom[w]&&!sourceWheel(i,previousMode)){
+     const value=editing.value;
+     showWheel(w,storedCustom[w]);
+     if(editing.id)editing.value=value;
+   }
+   delete storedCustom[w];
+ }
+ else displaySource(w,i);
+}
+function renderWear(w,i){
+ const mode=wheelModes[i], custom=mode==='custom', profile=wearPreview[mode]?.damage?.[i];
+ const card=$('tyreCondition'+w).closest('.tyre-wheel');
+ for(const button of card.querySelectorAll('[data-wheel-mode]')){
+   button.setAttribute('aria-pressed',String(button.dataset.wheelMode===mode));
+   button.disabled=button.dataset.wheelMode==='captured'&&!sourceWheel(i,'captured');
+ }
+ const level=Number($('flatSpot'+w).value);
+ const nominal=wearPreview.live?.nominalMm?.[i];
+ const available=Number.isFinite(nominal)?Math.max(0,Math.min(2.5,nominal*Number($('tyreCondition'+w).value)/100-.7)):null;
+ const depth=custom?(available===null?null:available*level/100):profile?Math.max(...profile.loss):null;
+ const text=custom?(level?level+'%':'Off'):profile?'≈'+Math.round(profile.percent)+'%':'Unknown';
+ $('spotValue'+w).textContent=text;
+ $('flatSpot'+w).setAttribute('aria-valuetext',text);
+ const detail=depth===null?(custom?(level?'Depth pending':'No spot'):'No profile'):depth.toFixed(2)+' mm';
+ const map=$('wearMap'+w);
+ map.querySelector('span').textContent=detail;
+ map.setAttribute('aria-label',w+' '+mode+' tread, '+text+', '+detail);
+ const ring=map.firstElementChild;
+ const loss=custom?null:profile?.loss;
+ const key=custom?level+':'+depth:loss;
+ if(ring.wearKey===key&&ring.hasAttribute('style'))return;
+ ring.wearKey=key;
+ const stops=[];
+ for(let sector=0;sector<72;sector++){
+   const distance=Math.min(sector,72-sector);
+   const intensity=custom?(depth===0?0:level/100)*([1,.92,.35][distance]||0):
+     loss?Math.min(1,loss[sector]/Math.max(.05,depth)):0;
+   const colour=intensity>0?'color-mix(in srgb,var(--focus) '+Math.round(30+70*intensity)+'%,var(--line))':'var(--line)';
+   stops.push(colour+' '+sector*5+'deg '+(sector+1)*5+'deg');
+ }
+ ring.style.background='conic-gradient('+stops.join(',')+')';
+}
+async function refreshWear(){
+ const revision=++wearRequest;
+ const source=timelineSelection?{recording:timelineSelection.lap.SegmentId,sequence:timelineSelection.Sequence}:{checkpoint:$('cp').value};
+ $('wearStatus').textContent='Reading tyres…';
+ try{
+   const preview=await request('/api/tyres/preview',source);
+   if(revision!==wearRequest||!tyreDialogValues)return;
+   wearPreview=preview;
+   $('wearStatus').textContent=preview.live?'Readings sampled.':'Live depth unavailable. Press Drive and refresh.';
+ }catch(e){
+   if(revision!==wearRequest||!tyreDialogValues)return;
+   $('wearStatus').textContent=e.message;
+ }
+ TYRE_WHEELS.forEach(displaySource);
+ updateTyreSettings();
+}
+$('refreshWear').addEventListener('click',refreshWear);
+TYRE_WHEELS.forEach((w,i)=>{
+ const card=$('tyreCondition'+w).closest('.tyre-wheel'), title=card.querySelector('h3');
+ const modes=document.createElement('div');
+ modes.className='wheel-modes';
+ modes.setAttribute('role','group');
+ modes.setAttribute('aria-label',title.textContent+' source');
+ for(const name of ['Live','Captured','Custom']){
+   const button=document.createElement('button');
+   button.type='button';button.textContent=name;button.dataset.wheelMode=name.toLowerCase();
+   button.addEventListener('click',()=>{changeWheel(i,button.dataset.wheelMode);updateTyreSettings();});
+   modes.append(button);
+ }
+ title.after(modes);
+ modes.insertAdjacentHTML('afterend','<div class="wear-map" role="img" id="wearMap'+w+'"><i></i><span></span></div>');
+ card.addEventListener('input',e=>changeWheel(i,'custom',e.target),true);
+ card.addEventListener('input',()=>updateTyreSettings());
+});
+for(const id of ['allCondition','allTemperature','brakeTemperature'])$(id).addEventListener('input',e=>{
+ TYRE_WHEELS.forEach((w,i)=>changeWheel(i,'custom',e.target));
+},true);
+const wheelPickers=[...$('tyreSetup').querySelectorAll('input[type=number]')].map(input=>{
+ const slider=document.createElement('input');
+ slider.type='range';
+ slider.min=0;
+ slider.max=input.max;
+ slider.step=input.id.startsWith('tyreBrake')?10:1;
+ slider.setAttribute('aria-label',input.closest('.tyre-wheel').querySelector('h3').textContent+' '+input.parentElement.textContent.trim());
+ slider.addEventListener('input',()=>{
+   input.value=slider.value==='0'&&input.placeholder?'':slider.value;
+ });
+ const row=document.createElement('div'), label=input.parentElement;
+ row.className='wheel-setting';
+ label.before(row);
+ row.append(label,slider);
+ return {input,slider};
+});
 updateTyreSettings=function(){
+ if(tyreDialogValues)TYRE_WHEELS.forEach(renderWear);
+ $('mixedWheels').hidden=tyreMode!=='mixed';
+ $('modeCaptured').disabled=!timelineSelection&&!$('cp').value;
+ for(const {input,slider} of wheelPickers){
+   slider.value=input.value||0;
+   slider.setAttribute('aria-valuetext',input.value?input.value+(input.placeholder?'°C':'%'):'Captured');
+ }
  const conditions=TYRE_WHEELS.map(wheel=>$('tyreCondition'+wheel).value);
  const sameCondition=conditions.every(value=>value===conditions[0]);
  $('allConditionValue').textContent=sameCondition&&conditions[0]!==''?conditions[0]+'%':'Mixed';
  $('allCondition').setAttribute('aria-valuetext',$('allConditionValue').textContent);
  if(sameCondition&&conditions[0]!=='')$('allCondition').value=conditions[0];
+ const brakes=TYRE_WHEELS.map(w=>Number($('tyreBrake'+w).value));
+ const sameBrake=brakes.every(v=>v===brakes[0]);
+ if(sameBrake)$('brakeTemperature').value=brakes[0];
+ const brakeLabel=!sameBrake?'Mixed':brakes[0]?brakes[0]+'°C':'Captured';
+ $('brakeTemperatureValue').textContent=brakeLabel;
+ $('brakeTemperature').setAttribute('aria-valuetext',brakeLabel);
  const heats=TYRE_WHEELS.map(wheel=>$('tyreTemperature'+wheel).value.trim()),sameHeat=heats.every(v=>v===heats[0]);
- const heatLabel=sameHeat?(heats[0]===''||heats[0]==='0'?'Game':heats[0]+'°C'):'Mixed';
+ const heatLabel=sameHeat?(heats[0]===''||heats[0]==='0'?'Captured':heats[0]+'°C'):'Mixed';
  $('allTemperatureValue').textContent=heatLabel;$('allTemperature').setAttribute('aria-valuetext',heatLabel);
  if(sameHeat)$('allTemperature').value=heats[0]===''?'0':heats[0];
  for(const wheel of TYRE_WHEELS){$('tyreTemperature'+wheel).disabled=false;$('tyreTemperatureEnabled'+wheel).checked=$('tyreTemperature'+wheel).value.trim()!=='';}
- try{$('tyreSummary').textContent=tyreOptions().wheels.map((w,i)=>TYRE_WHEELS[i]+' '+w.conditionPercent+'% / '+(w.temperatureCelsius===null?'game default':w.temperatureCelsius+'°C')).join(' · ');}catch(e){$('tyreSummary').textContent=e.message;}
+ const summary=$('tyreSummary');
+ if(tyreMode==='mixed')summary.textContent=wheelModes.map((mode,i)=>TYRE_WHEELS[i]+' '+mode).join(' · ');
+ else if(tyreMode==='live')summary.textContent='Keep current wear and temperatures';
+ else if(tyreMode==='captured')summary.textContent='Restore compatible wear and recorded heat · Fitted sets may retain changes';
+ else try{
+   const spots=flatSpotLevels();
+   summary.textContent=tyreOptions().wheels.map((w,i)=>
+     TYRE_WHEELS[i]+' '+w.conditionPercent+'% / '+(w.temperatureCelsius===null?'captured':w.temperatureCelsius+'°C')+(spots[i]?' / '+spots[i]+'% flat spot':'')).join(' · ')+' · Brakes '+brakeLabel;
+ }catch(e){summary.textContent=e.message;}
  updatePlacementControls();
  updateTyreAction();
  savePracticePreferences();
+ if(preferencesReady){
+   const {wheels,brakeTemperature}=practicePreferences;
+   const tyres={tyreMode,wheelModes:[...wheelModes],wheels,brakeTemperature};
+   if(JSON.stringify(tyres)!==JSON.stringify(labPreferences.tyres)){
+     labPreferences.tyres=tyres;
+     persistPreferences();
+   }
+ }
 };
 for(const wheel of TYRE_WHEELS)if(!$('tyreTemperatureEnabled'+wheel).checked)$('tyreTemperature'+wheel).value='';
+$('brakeTemperature').addEventListener('input',event=>{
+  for(const wheel of TYRE_WHEELS)$('tyreBrake'+wheel).value=Number(event.target.value)||'';
+});
 updateTyreSettings();
+document.querySelector('[data-dialog="practiceTyres"]')?.addEventListener('click',()=>{
+  tyreDialogValues={modes:[...wheelModes],wheels:TYRE_WHEELS.map(wheelValues)};
+  wearPreview={};
+  TYRE_WHEELS.forEach(displaySource);
+  updateTyreSettings();
+  refreshWear();
+});
+$('practiceTyres').addEventListener('cancel',()=>{
+  if(!tyreDialogValues)return;
+  setWheelModes(tyreDialogValues.modes);
+  TYRE_WHEELS.forEach((w,i)=>{delete storedCustom[w];showWheel(w,tyreDialogValues.wheels[i]);});
+  $('tyreAdjustment').textContent='';
+});
+$('practiceTyres').addEventListener('close',()=>{
+  tyreDialogValues=null;
+  TYRE_WHEELS.forEach(w=>{if(storedCustom[w])showWheel(w,storedCustom[w]);delete storedCustom[w];});
+  updateTyreSettings();
+});
 function editPreset(id,replace=false){const p=labPreferences.plans.find(p=>p.id===id);if(!p)return;editingPreset={id,replace};$('planName').value=p.name;$('savePlanTitle').textContent=replace?'Replace preset with current session':'Rename preset';$('savePlanDescription').textContent=replace?'This replaces the saved setup. Driving assists are excluded.':'Only the name changes; the saved session stays the same.';$('savePlanDialog').showModal();$('planName').focus();}
 
 document.addEventListener('click',async e=>{
@@ -340,7 +583,7 @@ document.addEventListener('click',async e=>{
 
 });
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='circuitSelect'){const next=catalog.tracks.find(v=>circuitName(v)===t.value&&v.owned);if(next)change({action:'track',id:next.id});}if(t.id==='vehicleSeason'){vehicleSeason=t.value;renderContent();}if(t.id==='librarySort'){librarySort=t.value;renderLibrary();}});
-document.addEventListener('input',e=>{if(e.target.id==='librarySearch'){libraryQuery=e.target.value;renderLibrary();}if(e.target.id==='presetSearch'){presetQuery=e.target.value;renderPlans();renderOfficialSessions();}if(e.target.id==='allTemperature'){for(const w of TYRE_WHEELS)$('tyreTemperature'+w).value=e.target.value==='0'?'':e.target.value;updateTyreSettings();}if(e.target.id==='allCondition'){for(const w of TYRE_WHEELS)$('tyreCondition'+w).value=e.target.value;$('allConditionValue').textContent=e.target.value+'%';updateTyreSettings();}});
+document.addEventListener('input',e=>{if(e.target.id==='librarySearch'){libraryQuery=e.target.value;renderLibrary();}if(e.target.id==='presetSearch'){presetQuery=e.target.value;renderPlans();renderOfficialSessions();}if(e.target.id==='brakeTemperature')updateTyreSettings();if(e.target.id==='allTemperature'){for(const w of TYRE_WHEELS)$('tyreTemperature'+w).value=e.target.value==='0'?'':e.target.value;updateTyreSettings();}if(e.target.id==='allCondition'){for(const w of TYRE_WHEELS)$('tyreCondition'+w).value=e.target.value;$('allConditionValue').textContent=e.target.value+'%';updateTyreSettings();}});
 $('applyPlanButton').addEventListener('click',applyPendingPlan);
 $('cancelPlanButton').addEventListener('click',()=>{if(applyingPlan){cancelPlan=true;$('planProgress').textContent='Stopping after the current request finishes…';}else $('planDialog').close();});
 $('planDialog').addEventListener('cancel',e=>{if(applyingPlan){e.preventDefault();cancelPlan=true;}});
@@ -370,5 +613,5 @@ $('quickCaptureButton').addEventListener('click',quickCapture);
 
 $('refreshLabButton').addEventListener('click',async()=>{await loadSetup();await poll();if(['practice','library','activity'].includes(labPage))await refresh();notify('Refreshed from LMU.');});
 $('dismissLabToast').addEventListener('click',()=>$('labToast').hidden=true);
-async function initLab(){void request('/api/vehicle-models').then(models=>{vehicleModels=new Map(Object.entries(models).map(([name,model])=>[name.toLowerCase(),model]));if(labPage==='presets')renderPlans();if(setup){renderContent();renderSummary();}}).catch(()=>{});try{const p=await request('/api/lab/preferences');labPreferences=p;preferencesReady=true;}catch(e){notify('Saved Lab choices could not be read. '+e.message,true);}if(typeof summaryWidth==='function')summaryWidth(labPreferences.summaryWidth||288);loadOfficialSessions();setPage('setup');document.documentElement.removeAttribute('data-loading');}
+async function initLab(){void request('/api/vehicle-models').then(models=>{vehicleModels=new Map(Object.entries(models).map(([name,model])=>[name.toLowerCase(),model]));if(labPage==='presets')renderPlans();if(setup){renderContent();renderSummary();}}).catch(()=>{});try{const p=await request('/api/lab/preferences');labPreferences=p;loadTyrePreferences(p.tyres);preferencesReady=true;}catch(e){notify('Saved Lab choices could not be read. '+e.message,true);}if(typeof summaryWidth==='function')summaryWidth(labPreferences.summaryWidth||288);loadOfficialSessions();setPage('setup');document.documentElement.removeAttribute('data-loading');}
 initLab();

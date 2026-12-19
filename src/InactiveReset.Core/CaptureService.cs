@@ -7,7 +7,7 @@ namespace InactiveReset.Core;
 /// <summary>
 /// Records a point on the racing line from LMU's own telemetry.
 ///
-/// Read-only, and it touches no game memory: the pose comes from the supported
+/// Optional fitted wear uses read-only game access. The pose comes from the supported
 /// shared-memory interface. A checkpoint is world geometry, so it stays valid
 /// across game patches that only move code — what invalidates one is the track
 /// or car content changing.
@@ -33,7 +33,7 @@ public sealed class CaptureService(SharedMemoryReader reader)
     /// checkpoint that cannot be placed is rejected at capture time rather than
     /// discovered later in the garage.
     /// </summary>
-    public CaptureResult Capture(string name)
+    public CaptureResult Capture(string name, GameSession? game = null, Action<string>? notice = null)
     {
         ValidateName(name);
         var baseline = _reader.Read()
@@ -62,6 +62,13 @@ public sealed class CaptureService(SharedMemoryReader reader)
                 "shared memory has no track or vehicle name yet - wait for the session to load");
         }
 
+        TyreWear? wear = null;
+        if (game is not null)
+        {
+            try { wear = TyreWear.Capture(game, _reader, ref snapshot); }
+            catch (Exception ex) when (ex is GateException or MemoryAccessException)
+            { notice?.Invoke(ex.Message); }
+        }
         var target = Geometry.BuildTargetFromRecordedPose(snapshot.Pose);
         if (target.Valid)
         {
@@ -89,6 +96,7 @@ public sealed class CaptureService(SharedMemoryReader reader)
                 CapturedSimulationTime = snapshot.ElapsedTime,
                 LapDistance = snapshot.LapDistance,
                 Gear = snapshot.Gear,
+                Wear = wear,
                 Tyres = snapshot.Tyres,
                 LocalVelocityMetresPerSecond = snapshot.LocalVelocityMetresPerSecond,
             },
@@ -115,8 +123,6 @@ public sealed class CaptureService(SharedMemoryReader reader)
         var reserved = IsQuickName(checkpoint.Name);
         if (quick != reserved)
             throw new CheckpointException("'Quick capture' is reserved for the quick-capture action; use another name for a library checkpoint.");
-        if (quick && RollingMotion.CaptureIssue(checkpoint.LocalVelocityMetresPerSecond, checkpoint.Gear) is { } issue)
-            throw new CheckpointException($"Quick capture requires eligible speed and gear. {issue} Use named Capture to save a standing destination.");
         var folder = Path.Combine(checkpointDirectory, SanitiseFolder(checkpoint));
         Directory.CreateDirectory(folder);
         var fileName = quick && appendQuick
@@ -163,6 +169,8 @@ public sealed class CaptureService(SharedMemoryReader reader)
                 ["local_velocity_mps"] = Vec(MotionCapture.Validate(velocity)),
             };
 
+        if (checkpoint.Wear is { } wear && wear.Valid())
+            json["wear"] = JsonSerializer.SerializeToNode(wear, TyreState.JsonOptions);
         if (checkpoint.Tyres is { } tyres)
             json["tyres"] = JsonSerializer.SerializeToNode(tyres, TyreState.JsonOptions);
 

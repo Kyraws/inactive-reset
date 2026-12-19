@@ -17,7 +17,7 @@ public static class DirectReset
         var p=sample.Pose.Position;
         var distance=Math.Sqrt(Math.Pow((double)p.X-target.X,2)+Math.Pow((double)p.Y-target.Y,2)+Math.Pow((double)p.Z-target.Z,2));
         // Allow normal acceleration and travel at any speed, but detect a jump or automatic pit recovery.
-        var travel=5+elapsed*(Math.Max(initialSpeedKmh,speed.Value)/3.6+10);
+        var travel=MotionCapture.TravelBound(elapsed,initialSpeedKmh,speed.Value);
         if(distance>travel)throw new GateException("Direct reset became unstable after resume; the car left the expected travel area.");
     }
 
@@ -32,23 +32,17 @@ public static class DirectReset
             throw new GateException("Direct reset requires active driving control outside the garage.");
     }
 
-    internal static void RequireReleasedControls(TelemetrySnapshot sample)
+    internal static void RequireTeleportControls(TelemetrySnapshot sample)
     {
         var inputs = sample.Details?.Values;
         if (inputs is null)
             throw new GateException("Driver input telemetry is unavailable. On-track reset refused.");
-        foreach (var (field, label, tolerance) in new[]
-        {
-            ("mUnfilteredThrottle", "Release the throttle", 0.01),
-            ("mUnfilteredBrake", "Release the brake", 0.01),
-            ("mUnfilteredClutch", "Release the clutch", 0.01),
-            ("mUnfilteredSteering", "Centre the steering wheel", 0.02),
-        })
+        foreach (var field in new[] { "mUnfilteredThrottle", "mUnfilteredBrake", "mUnfilteredClutch", "mUnfilteredSteering" })
         {
             if (!inputs.TryGetValue(field, out var reading) || reading is not { } value || !double.IsFinite(value))
                 throw new GateException("Driver input telemetry is unavailable. On-track reset refused.");
-            if (Math.Abs(value) > tolerance)
-                throw new GateException($"{label} and retry the teleport.");
+            if (field == "mUnfilteredClutch" && Math.Abs(value) > 0.01)
+                throw new GateException("Release the clutch and retry the teleport.");
         }
     }
 
@@ -60,10 +54,35 @@ public static class DirectReset
         ["countLapFlag"] = BitConverter.GetBytes((int)LapCounting.LapOnly), ["lapCountsNext"] = [1],
     };
 
+    internal static void ApplyWithThermalPreflight(Func<bool, PhysicsPause> acquire, Action prepare,
+        Action apply, Action verify, Action<string> progress)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            var pause = acquire(attempt > 0);
+            bool writing = false;
+            try
+            {
+                RollingMotion.ApplyWhilePaused(pause, prepare, () => { writing = true; apply(); }, verify);
+                return;
+            }
+            catch (SurfaceTemperatureMismatch ex) when (!writing && attempt < 2)
+            {
+                // Check after unwinding the owned pause. Exception filters run before Dispose.
+                if (pause.IsPaused) throw;
+                progress(ex.Message + " Rechecking on a fresh frame before any reset writes.");
+            }
+        }
+    }
+
     public static DirectResetResult Restore(GameSession game,Checkpoint checkpoint,string offsets,
-        LmuSessionClient menu,bool restoreSpeed,Action<string> progress,CancellationToken cancellation)
+        LmuSessionClient menu,bool restoreSpeed,Action<string> progress,CancellationToken cancellation, TeleportHeat? heat = null)
     {
         var layout=game.RequireMotion();
+        var root = Path.GetDirectoryName(game.Process.MainModule?.FileName)
+            ?? throw new GateException("Cannot locate the attached LMU installation.");
+        using var bundle = File.OpenRead(Path.Combine(root, "Bin", "UI.zip"));
+        menu = menu.ForReset(root, bundle, () => game.Memory.WriteProcessRunning);
         menu.RequirePracticeAsync(cancellation, retryOnTimeout: true).GetAwaiter().GetResult();
         RequireDriver(menu.GameStateAsync(cancellation).GetAwaiter().GetResult());
         using var sdk=new SharedMemoryReader(SharedMemoryOffsets.Load(Path.Combine(offsets,"shared-memory.json")));
@@ -71,44 +90,77 @@ public static class DirectReset
         if(slot is <0 or >=104)throw new GateException("Invalid direct-reset player slot.");
         var vehicle=game.Offsets.Containers.ContainerAddress(game.ModuleBase,slot)+game.Offsets.Containers.VehicleDelta;
         var physics=game.Memory.ReadUInt64(vehicle+layout.VehiclePhysics);
-        bool Same()=>!game.Process.HasExited&&live.ResolveSlotIndex()==slot&&live.ReadControlOwner(slot)==0&&
+        bool Same()=>game.Memory.WriteProcessRunning&&live.ResolveSlotIndex()==slot&&live.ReadControlOwner(slot)==0&&
             physics!=0&&game.Memory.ReadUInt64(vehicle+layout.VehiclePhysics)==physics;
-        TelemetrySnapshot Read(){cancellation.ThrowIfCancellationRequested();if(!Same())throw new GateException("Direct-reset session changed.");
-            var s=sdk.Read()??throw new GateException("No player telemetry.");
+        TelemetrySnapshot Read(bool boundary = false){cancellation.ThrowIfCancellationRequested();if(!Same())throw new GateException("Direct-reset session changed.");
+            var s=(boundary ? sdk.ReadPauseBoundary() : sdk.Read())??throw new GateException("No player telemetry.");
             new SessionIdentity(s.TrackName,s.VehicleName).RequireMatches(checkpoint);
             if(restoreSpeed)RollingMotion.RequireIdentity(checkpoint,s);return s;}
+        var thermal = heat is null ? null : new TeleportHeatPlan(game, offsets, heat);
         var first=Read();
-        RequireReleasedControls(first);
+        RequireTeleportControls(first);
         layout.ReadEngineSetter(game,game.Memory.ReadUInt64(physics+layout.PhysicsEngine));
         if(restoreSpeed)RollingMotion.RequireEligible(checkpoint,true,new(first.TrackName,first.VehicleName));
-        Thread.Sleep(50);if(Read().ElapsedTime<=first.ElapsedTime)throw new GateException("Resume the game before direct reset.");
+        var advancing = Stopwatch.StartNew();
+        while (Read().ElapsedTime <= first.ElapsedTime)
+        {
+            if (advancing.ElapsedMilliseconds >= 50) throw new GateException("Resume the game before direct reset.");
+            Thread.Sleep(5);
+        }
         using var hold=restoreSpeed?RollingBrakeHold.Prepare(menu,Same,progress,cancellation,onTrack:true):null;
-        using var pause=PhysicsPause.Prepare(game,Same);
+        var pause=PhysicsPause.Prepare(game,Same);
         var lapRepair=LapRepair();
         ulong LapAddress(string field)=>game.Offsets.Containers.FieldAddress(game.ModuleBase,slot,field);
         foreach(var (field,bytes) in lapRepair)game.Memory.RequireWritableDataPage(LapAddress(field),bytes.Length);
         DirectPosePlan? pose=null;GearMotionPlan? gears=null;double frozen=0;var duration=Stopwatch.StartNew();
-        void Boundary(){cancellation.ThrowIfCancellationRequested();if(!pause.IsPaused||Read().ElapsedTime!=frozen)throw new GateException("Direct-reset pause boundary changed.");}
+        void Boundary(){cancellation.ThrowIfCancellationRequested();if(!pause.IsPaused||Read(boundary: true).ElapsedTime!=frozen)throw new GateException("Direct-reset pause boundary changed.");}
         void Paused(JsonObject state){RequireDriver(state);Boundary();}
-        progress("Resetting to checkpoint. Keep the pedals released and the wheel centred until driving resumes.");
-        RequireReleasedControls(Read());
+        progress("Resetting to checkpoint. Keep the clutch released until driving resumes.");
+        RequireTeleportControls(Read());
+        PhysicsPause Acquire(bool retry)
+        {
+            if (thermal is null) return pause;
+            if (retry)
+            {
+                pause = PhysicsPause.Prepare(game, Same);
+                thermal = new TeleportHeatPlan(game, offsets, heat!);
+            }
+            // Pace pause entry only. Always repeat the full layout check while frozen.
+            var sync = Stopwatch.StartNew();
+            do
+            {
+                var sample = Read();
+                RequireTeleportControls(sample);
+                if (retry && !(sample.ElapsedTime > frozen))
+                {
+                    if (sync.ElapsedMilliseconds >= 55)
+                        throw new GateException("No fresh telemetry for temperature preflight.");
+                }
+                else if (thermal.Aligned(physics, sample) || sync.ElapsedMilliseconds >= 55)
+                    return pause;
+                Thread.SpinWait(1200);
+            } while (true);
+        }
         try{
-            RollingMotion.ApplyWhilePaused(pause,()=>{
+            ApplyWithThermalPreflight(Acquire,()=>{
                 var stateTask=menu.GameStateAsync(cancellation);
                 Thread.Sleep(25);
                 var pausedSample=Read();
                 frozen=pausedSample.ElapsedTime;
-                RequireReleasedControls(pausedSample);
+                RequireTeleportControls(pausedSample);
                 pose=DirectPosePlan.Prepare(game,slot,checkpoint.Pose,restoreSpeed?checkpoint.LocalVelocityMetresPerSecond:null);
                 gears=GearMotionPlan.PrepareForReset(game,slot,pose,restoreSpeed?checkpoint.Gear:0);
                 Paused(stateTask.GetAwaiter().GetResult());
                 string State()=>JsonSerializer.Serialize(new{body=pose.ReadState(),gear=gears.ReadState()});
+                thermal?.Prepare(physics, pausedSample);
                 var before=State();Thread.Sleep(25);Boundary();
                 if(before!=State())throw new GateException("Direct-reset state is not stable while paused.");
+                thermal?.Verify(false);
                 pose.Preflight();gears.Preflight();
-                RequireReleasedControls(Read());
+                RequireTeleportControls(Read());
             },()=>{pose!.Apply(Boundary);gears!.Apply(Boundary);
                 foreach(var (field,bytes) in lapRepair){Boundary();game.Memory.WriteVerified(LapAddress(field),bytes);}
+                thermal?.Apply(Boundary);
             },()=>{
                 var stateTask=menu.GameStateAsync(cancellation);
                 Boundary();pose!.VerifyApplied();gears!.VerifyApplied();
@@ -116,7 +168,7 @@ public static class DirectReset
                     if(!game.Memory.ReadBytes(LapAddress(field),bytes.Length).SequenceEqual(bytes))
                         throw new GateException($"Direct-reset lap repair did not verify: {field}.");
                 Paused(stateTask.GetAwaiter().GetResult());
-            });
+            },progress);
         }catch(Exception ex){bool paused;try{paused=pause.IsPaused;}catch{paused=false;}
             throw new GateException((paused?"Direct reset failed; physics remains paused after a possible partial update. Restart LMU before another reset. ":"Direct reset failed. ")+ex.Message);}
         duration.Stop();

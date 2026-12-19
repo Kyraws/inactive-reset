@@ -143,10 +143,10 @@ public sealed class RollingMotionTests
     public void GarageHandoffAllowsCreepButRejectsInheritedBraking()
     {
         var creeping = new WheelMotionTelemetry(1, 0, 0, 0, 0, [2, 2, 2, 2], [0.3, 0.3, 0.3, 0.3], [0, 0, 0, 0]);
-        WheelRotationPlan.RequirePedalsReleased(creeping);
+        WheelRotationPlan.RequirePedalsReady(creeping with { Brake = 1, FilteredBrake = 1, Throttle = 0.5, FilteredThrottle = 0.5 }, allowDriverInput: true);
         Assert.Throws<GateException>(() => WheelRotationPlan.RequireReleased(creeping));
-        Assert.Throws<GateException>(() => WheelRotationPlan.RequirePedalsReleased(creeping with { FilteredBrake = 1 }));
-        Assert.Throws<GateException>(() => WheelRotationPlan.RequirePedalsReleased(creeping with { Brake = 0.2 }));
+        Assert.Throws<GateException>(() => WheelRotationPlan.RequirePedalsReady(creeping with { FilteredBrake = 1 }, allowDriverInput: true));
+        Assert.Throws<GateException>(() => WheelRotationPlan.RequirePedalsReady(creeping with { Brake = 0.2 }));
     }
 
     [Fact]

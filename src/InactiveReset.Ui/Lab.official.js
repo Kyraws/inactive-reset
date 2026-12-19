@@ -82,14 +82,15 @@ function officialPlan(event,session){
   const car=eligible.find(c=>c.id===currentCar()?.id)||eligible.find(c=>c.primaryVehFile)||eligible[0];
   if(!car)throw Error('Install and own one of this event’s eligible cars before using its preset.');
   const s=event.settings||{},settings={SESSSET_Practice_Length:officialDuration(session.duration),SESSSET_Num_Opponents:0,SESSSET_weather:4,SESSSET_timescaled_weather:1};
-  const rules={raceTimeScale:['SESSSET_race_timescale',-1,60],realRoadScale:['SESSSET_realroad_timescale_practice',0,60],fuelConsumptionMultiplier:['SESSSET_Fuel_Usage',0,7],tyreWearMultiplier:['SESSSET_Tire_Wear',0,7],damageMultiplier:['SESSSET_Damage_Multi',0,100]};
+  const rules={raceTimeScale:['SESSSET_race_timescale',-1,60],realRoadScale:['SESSSET_realroad_timescale_practice',-1,15],fuelConsumptionMultiplier:['SESSSET_Fuel_Usage',0,3],tyreWearMultiplier:['SESSSET_Tire_Wear',0,3],damageMultiplier:['SESSSET_Damage_Multi',0,100]};
   for(const [source,[key,min,max]] of Object.entries(rules))if(s[source]!==undefined)settings[key]=officialNumber(s[source],source,min,max);
   if(typeof s.tyreWarmers==='boolean')settings.SESSSET_tire_warmers=s.tyreWarmers?1:0;
   for(const key of Object.keys(settings))if(!setup.settings[key])throw Error('LMU does not expose '+label(key)+' for this preset.');
   if(!Array.isArray(session.weather)||session.weather.length!==5)throw Error('This preset needs five valid official weather points.');
-  const weather={};const ranges={sky:[0,8],rainChange:[0,100],temperature:[-20,60],humidity:[0,100],windSpeed:[0,100],windDirection:[0,7]};
+  const weather={};const ranges={sky:[0,10],rainChange:[0,100],temperature:[5,40],humidity:[0,100],windSpeed:[0,200],windDirection:[0,7]};
   session.weather.forEach((w,index)=>{const point={};for(const [source,key] of Object.entries(OFFICIAL_WEATHER)){
     point[key]=officialNumber(w[source],source,...ranges[source]);
+    if(!Number.isInteger(point[key]))throw Error('Unsupported fractional '+source+'.');
     if(!setup.weather.PRACTICE?.[OFFICIAL_POINTS[index]]?.[key])throw Error('LMU does not expose all required Practice weather controls.');
   }weather[OFFICIAL_POINTS[index]]=point;});
   const road=session.practiceRealRoad||(session.realRoad!=='natural'?session.realRoad:null);
